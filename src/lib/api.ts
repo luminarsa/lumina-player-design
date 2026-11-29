@@ -1,0 +1,2 @@
+import { normalizePayload } from './normalize';
+export async function loadMedia(template:string,v:{type:string;id:string;season:string;episode:string},signal:AbortSignal){const url=template.replaceAll('{type}',encodeURIComponent(v.type)).replaceAll('{id}',encodeURIComponent(v.id)).replaceAll('{season}',encodeURIComponent(v.season)).replaceAll('{episode}',encodeURIComponent(v.episode));const r=await fetch(url,{signal,headers:{Accept:'application/json'}});if(!r.ok)throw new Error('Source service returned HTTP '+r.status);return normalizePayload(await r.json());}
