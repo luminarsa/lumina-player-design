@@ -36,7 +36,7 @@ All settings are optional:
 | Parameter | Example | Purpose |
 |---|---|---|
 | `color` | `color=4f8cff` | Accent color for the seek/progress bars, logo mark and focused actions. Supply a hex value without the `#`. |
-| `logo` | `logo=Paramount%2B` | Brand text in the player header. |
+| `brand` | `brand=Paramount%2B` | Brand text in the player header (preferred). `logo` remains supported as a legacy alias. |
 | `mark` | `mark=P` | Logo mark/initial. Defaults to the first character of `logo`; Disney defaults to `D`. |
 | `title` | `title=Finding%20Nemo` | Optional fallback title. |
 | `api` | `api=https%3A%2F%2F...` | Optional aggregator base URL override. |
