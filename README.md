@@ -2,33 +2,100 @@
 
 TV-first React + TypeScript player. Source discovery is performed exclusively through the Media Source Aggregator; this project does not call the upstream ZXC race API.
 
+## Embed URLs
+
+Use a direct path in the iframe. Both TMDB IDs and IMDb IDs are supported:
+
+- Movie: `/movie/{tmdb_id}` or `/movie/{imdb_id}`
+- TV episode: `/tv/{tmdb_id}/{season_number}/{episode_number}` or `/tv/{imdb_id}/{season_number}/{episode_number}`
+
+Examples:
+
+```html
+<iframe
+  src="https://YOUR-PLAYER-DOMAIN/movie/533535"
+  allow="autoplay; fullscreen; picture-in-picture"
+  allowfullscreen
+  style="width:100%;height:100%;border:0"
+></iframe>
+
+<iframe
+  src="https://YOUR-PLAYER-DOMAIN/tv/1399/1/1?color=4f8cff&logo=Paramount%2B&mark=P"
+  allow="autoplay; fullscreen; picture-in-picture"
+  allowfullscreen
+  style="width:100%;height:100%;border:0"
+></iframe>
+```
+
+Autoplay is enforced by default; there is no autoplay query parameter. The player attempts audible autoplay and falls back to muted autoplay if the browser blocks audio. Audio is restored after the first user interaction.
+
+## Embed customization
+
+All settings are optional:
+
+| Parameter | Example | Purpose |
+|---|---|---|
+| `color` | `color=4f8cff` | Accent color for the seek/progress bars, logo mark and focused actions. Supply a hex value without the `#`. |
+| `logo` | `logo=Paramount%2B` | Brand text in the player header. |
+| `mark` | `mark=P` | Logo mark/initial. Defaults to the first character of `logo`; Disney defaults to `D`. |
+| `title` | `title=Finding%20Nemo` | Optional fallback title. |
+| `api` | `api=https%3A%2F%2F...` | Optional aggregator base URL override. |
+
+The player does not currently implement Skip Intro. It will be added when a reliable intro-timestamp source is available.
+
 ## Configuration
 
 Set these Render Static Site build environment variables:
+
 - `VITE_SOURCE_API_URL=https://media-source-aggregator-1.onrender.com`
 - `VITE_TMDB_API_READ_ACCESS_TOKEN=YOUR_TMDB_API_READ_ACCESS_TOKEN`
 
-The player authenticates to TMDB v3 with the API Read Access Token as a Bearer token. It fetches movie/show details, season artwork, and the selected TV episode's title and overview. TMDB is used only for presentation metadata; the Media Source Aggregator remains responsible for streams and subtitles.
+Use the TMDB **API Read Access Token** as a Bearer token. The player uses it for metadata, IMDb-to-TMDB ID resolution, and discovering the next episode. TMDB is used only for presentation metadata and episode order; the Media Source Aggregator remains responsible for streams and subtitles.
 
 **Security note:** Vite embeds `VITE_*` variables in the browser bundle. A token supplied this way is visible to users who inspect the deployed site. For a private credential, put TMDB requests behind a server-side proxy and keep the token in that server's environment instead. Never commit a real token.
 
-## Playback
+## Playback and TV progression
 
 - Movie endpoint: `/api/sources/movie/{tmdb_id}`
 - TV endpoint: `/api/sources/tv/{tmdb_id}/{season}/{episode}`
-- Autoplay is attempted as soon as a candidate is ready. If audible autoplay is blocked, muted autoplay is attempted and audio is restored on the first interaction.
-- Full-bleed embedded layout, with Exit and no fullscreen toggle.
-- D-pad: OK/Enter activates/resumes; left/right seeks when video is focused and navigates focused controls/menus; up/down reveals and moves through controls and menus.
-- English-capable candidates are prioritized; failed candidates are silently skipped in aggregator order. A friendly message appears after eight seconds.
+- When a TV episode has 45 seconds remaining, a Next Episode prompt appears for 15 seconds. Its accent-colored fill indicates the countdown; choosing it or allowing the countdown to finish loads the next episode.
+- The next episode is discovered from TMDB. If the current episode is the season finale, the player selects the first episode of the next available regular season. Specials (season 0) are skipped.
+- Failed candidates are silently skipped in aggregator order. English-capable candidates are prioritized.
 - Language selection uses aggregator-provided language metadata; subtitles remain independently selectable.
 - Settings expose available HLS qualities and playback speed, never source choices.
 - Before playback, the player shows title, artwork, and synopsis. For TV, it fetches the selected episode's title and synopsis and uses season artwork when available.
-- Pausing keeps the actual video frame visible beneath the pause information. The Watchlist and Exit actions appear only after the user reveals controls with the D-pad; neither is focused by default.
-- Watchlist integration sends `LUMINA_ADD_TO_WATCHLIST` to the embedding parent with the current media metadata and dispatches a `lumina-add-to-watchlist` window event. The host app must handle that event to persist the item.
+- Pausing keeps the actual video frame visible beneath a vertically centered overlay. The overlay says “You Watching” and “Paused”; Watchlist and Exit buttons are visible immediately, while the playback control dock remains hidden until D-pad up/down.
+- Watchlist integration sends `LUMINA_ADD_TO_WATCHLIST` to the embedding parent with current media metadata and dispatches a `lumina-add-to-watchlist` window event.
 - Exit sends `LUMINA_PLAYER_EXIT` to the embedding parent and dispatches `lumina-player-exit`.
+
+## Host-site telemetry
+
+The player does not persist or cache watch history. It periodically sends progress to the parent page using `window.postMessage`. The host site owns persistence and should validate `event.origin` against its deployed player origin before accepting messages.
+
+```js
+window.addEventListener('message', (event) => {
+  if (event.origin !== 'https://YOUR-PLAYER-DOMAIN') return;
+
+  if (event.data?.type === 'MEDIA_DATA') {
+    const media = event.data.data;
+    // Merge this payload into the host site's own Continue Watching store.
+    // For TV, merge show_progress by its s{season}e{episode} key.
+  }
+
+  if (event.data?.type === 'PLAYER_EVENT') {
+    const { event: eventType, currentTime, duration, tmdbId,
+      mediaType, season, episode } = event.data.data;
+    // Handle play, pause, seeked, ended and periodic timeupdate events.
+  }
+});
+```
+
+`MEDIA_DATA.data` contains the media ID/type, title, poster/backdrop paths, current progress (`watched` and `duration` in seconds), and `last_updated`. TV payloads additionally include episode/season totals when TMDB provides them, the last watched season/episode, and an in-memory `show_progress` map keyed like `s1e2`. The player sends the current episode's progress in that map; the host should merge it with its previously stored episode entries.
+
+`PLAYER_EVENT.data` contains `event` (`play`, `pause`, `seeked`, `ended`, or `timeupdate`), `currentTime`, `duration`, `tmdbId`, `mediaType`, and TV `season`/`episode` fields where applicable. `timeupdate` is sent every 15 seconds, not on every video frame.
 
 ## Render
 
-Create a Static Site from `luminarsa/lumina-player-design`, branch `main`; build command `npm install && npm run build`; publish directory `dist`. Configure the environment variables above.
+Create a Static Site from `luminarsa/lumina-player-design`, branch `main`; build command `npm install && npm run build`; publish directory `dist`. Configure the environment variables above. The `public/_redirects` file routes deep-link embed URLs back to the SPA.
 
 The embedding host should use a full-size iframe with `allow="autoplay; fullscreen; picture-in-picture"` and listen for `LUMINA_PLAYER_EXIT` to close its player view.
