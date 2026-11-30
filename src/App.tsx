@@ -1,204 +1,39 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import { Play, Pause, Volume2, VolumeX, Maximize, Minimize, Settings, Subtitles, SkipBack, SkipForward, LoaderCircle, AlertCircle } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, Settings, Subtitles, LoaderCircle, LogOut, Check } from 'lucide-react';
 import { loadMedia } from './lib/api';
 import { normalizePayload } from './lib/normalize';
 import type { StreamSource, SubtitleTrack } from './types';
-
-const q = new URLSearchParams(location.search);
-const type = q.get('type') === 'tv' ? 'tv' : 'movie';
-const id = q.get('id') || '';
-const api = q.get('api') || import.meta.env.VITE_SOURCE_API_URL || 'https://media-source-aggregator-1.onrender.com';
-const title = q.get('title') || 'Now Playing';
-
-export default function App() {
-  const video = useRef<HTMLVideoElement>(null);
-  const host = useRef<HTMLDivElement>(null);
-  const hls = useRef<Hls | null>(null);
-  const [sources, setSources] = useState<StreamSource[]>([]);
-  const [subs, setSubs] = useState<SubtitleTrack[]>([]);
-  const [active, setActive] = useState(0);
-  const [subIndex, setSubIndex] = useState(-1);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  const [playing, setPlaying] = useState(false);
-  const [settings, setSettings] = useState(false);
-  const [subMenu, setSubMenu] = useState(false);
-  const [volume, setVolume] = useState(.4);
-  const [speed, setSpeed] = useState(1);
-  const [quality, setQuality] = useState(-1);
-  const [full, setFull] = useState(false);
-  const [clock, setClock] = useState(0);
-
-  useEffect(() => {
-    if (!id) { setBusy(false); setError('A TMDB media ID is required.'); return; }
-    const controller = new AbortController();
-    const request = {
-      tmdbId: id,
-      mediaType: type,
-      ...(type === 'tv' ? { season: Number(q.get('season') || 1), episode: Number(q.get('episode') || 1) } : {}),
-      title: q.get('title') || undefined,
-      year: q.get('year') || undefined
-    } as const;
-
-    loadMedia(api, request, controller.signal)
-      .then(raw => {
-        const data = normalizePayload(raw, api);
-        const ordered = data.streams.sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)));
-        setSources(ordered);
-        setSubs(data.subtitles);
-        const english = data.subtitles.findIndex(s => isEnglishLanguage(s.languageCode || s.language));
-        setSubIndex(english);
-        if (!ordered.length) setError(raw.message || 'The aggregator returned no playable variants.');
-      })
-      .catch(e => { if (e.name !== 'AbortError') setError(e.message || 'Unable to load sources.'); })
-      .finally(() => setBusy(false));
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const v = video.current;
-    const source = sources[active];
-    if (!v || !source) return;
-    hls.current?.destroy();
-    hls.current = null;
-    setBusy(true);
-    setError('');
-
-    const onReady = () => { setBusy(false); v.play().catch(() => {}); };
-    if (Hls.isSupported() && (/\.m3u8(?:[?#]|$)/i.test(source.url) || source.mimeType?.includes('mpegurl'))) {
-      const engine = new Hls({ enableWorker: true, capLevelToPlayerSize: true });
-      hls.current = engine;
-      engine.loadSource(source.url);
-      engine.attachMedia(v);
-      engine.on(Hls.Events.MANIFEST_PARSED, onReady);
-      engine.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) {
-          if (source.fallbackUrl && source.url !== source.fallbackUrl) {
-            setSources(current => current.map((item, index) => index === active ? { ...item, url: source.fallbackUrl!, fallbackUrl: '' } : item));
-          } else {
-            setBusy(false);
-            setError('This source could not be played. Try another available source.');
-          }
-        }
-      });
-    } else {
-      v.src = source.url;
-      v.onloadedmetadata = onReady;
-      v.onerror = () => {
-        if (source.fallbackUrl && source.url !== source.fallbackUrl) {
-          setSources(current => current.map((item, index) => index === active ? { ...item, url: source.fallbackUrl!, fallbackUrl: '' } : item));
-        } else {
-          setBusy(false);
-          setError('This source could not be played. Try another available source.');
-        }
-      };
-    }
-    return () => { hls.current?.destroy(); hls.current = null; };
-  }, [active, sources]);
-
-  useEffect(() => {
-    if (video.current) { video.current.volume = volume; video.current.playbackRate = speed; }
-  }, [volume, speed]);
-
-  useEffect(() => {
-    const v = video.current;
-    if (!v) return;
-    v.querySelectorAll('track').forEach(track => track.remove());
-    if (subIndex < 0 || !subs[subIndex]) return;
-    let objectUrl: string | undefined;
-    let stopped = false;
-    const selected = subs[subIndex];
-    (async () => {
-      let src = selected.url;
-      if ((selected.format || '').toLowerCase().includes('srt') || /\.srt(?:[?#]|$)/i.test(selected.url)) {
-        const response = await fetch(selected.url);
-        if (!response.ok) throw new Error('Subtitle request failed');
-        const raw = (await response.text()).replace(/^\uFEFF/, '').replace(/\r/g, '');
-        const vtt = 'WEBVTT\n\n' + raw.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2').replace(/^\d+\s*$/gm, '');
-        objectUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
-        src = objectUrl;
-      }
-      if (stopped) return;
-      const track = document.createElement('track');
-      track.kind = 'subtitles';
-      track.label = selected.label;
-      track.srclang = (selected.languageCode || 'en').slice(0, 2);
-      track.src = src;
-      track.default = true;
-      v.appendChild(track);
-      track.track.mode = 'showing';
-    })().catch(() => { if (!stopped) setError('Unable to load the selected subtitles.'); });
-    return () => { stopped = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [subs, subIndex]);
-
-  const seek = (delta: number) => {
-    if (video.current) video.current.currentTime = Math.max(0, Math.min(video.current.duration || Infinity, video.current.currentTime + delta));
-  };
-  const changeSource = (index: number) => {
-    const currentTime = video.current?.currentTime || 0;
-    setActive(index);
-    window.setTimeout(() => { if (video.current) video.current.currentTime = currentTime; }, 500);
-  };
-  const changeLanguage = (code: string) => {
-    const index = sources.findIndex(source => source.languageCode === code || source.availableLanguages?.includes(code));
-    if (index >= 0) changeSource(index);
-    const subtitle = subs.findIndex(track => track.languageCode === code);
-    setSubIndex(subtitle);
-  };
-  const toggleFull = async () => {
-    if (!host.current) return;
-    if (!document.fullscreenElement) { await host.current.requestFullscreen?.(); setFull(true); }
-    else { await document.exitFullscreen?.(); setFull(false); }
-  };
-  const videoElement = video.current;
-  const languages = [...new Set(sources.flatMap(source => source.availableLanguages?.length ? source.availableLanguages : [source.languageCode || 'und']))].filter(code => code !== 'und');
-
-  return <main className='player-shell' ref={host}>
-    <video ref={video} className='video' playsInline autoPlay onTimeUpdate={() => setClock(video.current?.currentTime || 0)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onClick={() => video.current?.paused ? video.current.play() : video.current?.pause()} />
-    <div className='shade' />
-    <header className='topbar'><div className='brand'><span className='brand-mark'>L</span>LUMINA</div><div className='media-title'>{title}</div></header>
-    {busy && <div className='center-state'><LoaderCircle className='spin' size={38} /><span>Preparing your experience</span></div>}
-    {error && <div className='center-state error'><AlertCircle size={34} /><span>{error}</span>{sources.length > 1 && <button onClick={() => changeSource((active + 1) % sources.length)}>Try next source</button>}</div>}
-    <div className='controls'>
-      <div className='timeline'><span>{time(clock)}</span><input aria-label='Seek' type='range' min='0' max={videoElement?.duration || 100} value={Math.min(clock, videoElement?.duration || 100)} onChange={e => { if (video.current) video.current.currentTime = Number(e.target.value); }} /><span>{time(videoElement?.duration || 0)}</span></div>
-      <div className='control-row'>
-        <div className='control-group'>
-          <button aria-label='Play pause' onClick={() => video.current?.paused ? video.current.play() : video.current?.pause()}>{playing ? <Pause /> : <Play />}</button>
-          <button aria-label='Back 10 seconds' onClick={() => seek(-10)}><SkipBack /><small>10</small></button>
-          <button aria-label='Forward 10 seconds' onClick={() => seek(10)}><SkipForward /><small>10</small></button>
-          <button aria-label='Volume' onClick={() => setVolume(volume === 0 ? .4 : 0)}>{volume === 0 ? <VolumeX /> : <Volume2 />}</button>
-          <input className='volume' aria-label='Volume level' type='range' min='0' max='1' step='.05' value={volume} onChange={e => setVolume(Number(e.target.value))} />
-        </div>
-        <div className='control-group'>
-          <button aria-label='Subtitles' onClick={() => setSubMenu(!subMenu)}><Subtitles /></button>
-          <button aria-label='Settings' onClick={() => setSettings(!settings)}><Settings /></button>
-          <button aria-label='Fullscreen' onClick={() => void toggleFull()}>{full ? <Minimize /> : <Maximize />}</button>
-        </div>
-      </div>
-    </div>
-    {settings && <section className='menu'>
-      <h3>Playback settings</h3>
-      <label>Audio language<select value={sources[active]?.languageCode || ''} onChange={e => changeLanguage(e.target.value)}>{languages.map(code => <option key={code} value={code}>{languageName(code)}</option>)}</select></label>
-      <label>Speed<select value={speed} onChange={e => setSpeed(Number(e.target.value))}>{[.5, .75, 1, 1.25, 1.5, 1.75, 2].map(n => <option key={n} value={n}>{n}×</option>)}</select></label>
-      <label>Quality<select value={quality} onChange={e => { setQuality(Number(e.target.value)); if (hls.current) hls.current.currentLevel = Number(e.target.value); }}><option value={-1}>Auto</option>{(hls.current?.levels || []).map((level, index) => <option key={index} value={index}>{level.height}p</option>)}</select></label>
-      <label>Source<select value={active} onChange={e => changeSource(Number(e.target.value))}>{sources.map((source, index) => <option key={source.id} value={index}>{source.title} · {source.language} · {source.quality}</option>)}</select></label>
-    </section>}
-    {subMenu && <section className='menu subtitles'><h3>Subtitles</h3><button className={subIndex === -1 ? 'selected' : ''} onClick={() => setSubIndex(-1)}>Off</button>{subs.map((subtitle, index) => <button key={subtitle.id} className={subIndex === index ? 'selected' : ''} onClick={() => setSubIndex(index)}>{subtitle.label} · {subtitle.language}</button>)}{!subs.length && <p>No subtitles available</p>}</section>}
-  </main>;
+const q=new URLSearchParams(location.search), type=q.get('type')==='tv'?'tv':'movie', id=q.get('id')||'', season=Number(q.get('season')||1), episode=Number(q.get('episode')||1), api=q.get('api')||import.meta.env.VITE_SOURCE_API_URL||'https://media-source-aggregator-1.onrender.com', requestedTitle=q.get('title')||'Now Playing', tmdbKey=import.meta.env.VITE_TMDB_API_KEY||'', TMDB='https://api.themoviedb.org/3', IMAGE='https://image.tmdb.org/t/p/w1280';
+type Meta={title:string;overview:string;poster:string;episodeTitle?:string;episodeOverview?:string};
+export default function App(){
+ const video=useRef<HTMLVideoElement>(null), hls=useRef<Hls|null>(null), failed=useRef<Set<string>>(new Set()), mutedFallback=useRef(false);
+ const [sources,setSources]=useState<StreamSource[]>([]),[subs,setSubs]=useState<SubtitleTrack[]>([]),[active,setActive]=useState(0),[subIndex,setSubIndex]=useState(-1),[busy,setBusy]=useState(true),[playing,setPlaying]=useState(false),[started,setStarted]=useState(false),[settings,setSettings]=useState(false),[languageMenu,setLanguageMenu]=useState(false),[volume,setVolume]=useState(.4),[speed,setSpeed]=useState(1),[quality,setQuality]=useState(-1),[clock,setClock]=useState(0),[duration,setDuration]=useState(0),[slowMessage,setSlowMessage]=useState(false),[errorMessage,setErrorMessage]=useState(''),[meta,setMeta]=useState<Meta>({title:requestedTitle,overview:'',poster:''});
+ const source=sources[active], languages=[...new Set(sources.flatMap(s=>s.availableLanguages?.length?s.availableLanguages:[s.languageCode||'und']))].filter(x=>x!=='und'), selectedLanguage=source?.languageCode||'en', title=meta.title||requestedTitle, summary=type==='tv'?(meta.episodeOverview||meta.overview):meta.overview;
+ const autoplay=useCallback(async()=>{const v=video.current;if(!v)return;v.volume=volume;v.muted=false;try{await v.play()}catch{mutedFallback.current=true;v.muted=true;try{await v.play()}catch{}}},[volume]);
+ const failover=useCallback((failedId:string)=>{failed.current.add(failedId);const next=sources.findIndex((s,i)=>i!==active&&!failed.current.has(s.id));if(next>=0){setBusy(true);setActive(next)}else{setBusy(false);setErrorMessage('We’re having trouble getting your movie ready. Please try again shortly.')}},[active,sources]);
+ useEffect(()=>{if(!id){setBusy(false);setErrorMessage('A TMDB media ID is required.');return}const c=new AbortController();loadMedia(api,{tmdbId:id,mediaType:type,...(type==='tv'?{season,episode}:{}),title:q.get('title')||undefined,year:q.get('year')||undefined},c.signal).then(raw=>{const d=normalizePayload(raw,api),ordered=d.streams.sort((a,b)=>Number(isEnglish(b))-Number(isEnglish(a)));setSources(ordered);setSubs(d.subtitles);setSubIndex(d.subtitles.findIndex(s=>isEnglishLanguage(s.languageCode||s.language)));if(!ordered.length){setBusy(false);setErrorMessage('We couldn’t find a playable version just yet. Please try again shortly.')}}).catch(e=>{if(e.name!=='AbortError'){setBusy(false);setErrorMessage('We’re having trouble getting your movie ready. Please try again shortly.')}});return()=>c.abort()},[]);
+ useEffect(()=>{if(!tmdbKey||!id)return;const c=new AbortController(),path=type==='movie'?'movie/'+id:'tv/'+id;fetch(`${TMDB}/${path}?api_key=${encodeURIComponent(tmdbKey)}&language=en-US`,{signal:c.signal}).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,title:type==='movie'?d.title||requestedTitle:d.name||requestedTitle,overview:d.overview||'',poster:d.poster_path?IMAGE+d.poster_path:''}))).catch(()=>{});if(type==='tv')fetch(`${TMDB}/tv/${id}/season/${season}/episode/${episode}?api_key=${encodeURIComponent(tmdbKey)}&language=en-US`,{signal:c.signal}).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,episodeTitle:d.name,episodeOverview:d.overview||'',poster:d.still_path?IMAGE+d.still_path:m.poster}))).catch(()=>{});return()=>c.abort()},[]);
+ useEffect(()=>{const v=video.current;if(!v||!source)return;hls.current?.destroy();hls.current=null;setBusy(true);setErrorMessage('');const ready=()=>{setBusy(false);setDuration(v.duration||0);void autoplay()},fatal=()=>failover(source.id);if(Hls.isSupported()&&(/\.m3u8(?:[?#]|$)/i.test(source.url)||source.mimeType?.includes('mpegurl'))){const h=new Hls({enableWorker:true,capLevelToPlayerSize:true});hls.current=h;h.loadSource(source.url);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,ready);h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)fatal()})}else{v.src=source.url;v.onloadedmetadata=ready;v.onerror=fatal;v.load()}return()=>{hls.current?.destroy();hls.current=null;v.onerror=null;v.onloadedmetadata=null}},[active,source?.url]);
+ useEffect(()=>{const v=video.current;if(!v)return;v.volume=volume;v.playbackRate=speed;if(mutedFallback.current&&!v.paused){v.muted=false;mutedFallback.current=false}},[volume,speed]);
+ useEffect(()=>{const v=video.current;if(!v)return;v.querySelectorAll('track').forEach(t=>t.remove());if(subIndex<0||!subs[subIndex])return;let obj:string|undefined,stop=false;const s=subs[subIndex];(async()=>{let src=s.url;if((s.format||'').toLowerCase().includes('srt')||/\.srt(?:[?#]|$)/i.test(src)){const r=await fetch(src);if(!r.ok)throw Error();const raw=(await r.text()).replace(/^\uFEFF/,'').replace(/\r/g,'');obj=URL.createObjectURL(new Blob(['WEBVTT\n\n'+raw.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g,'$1.$2').replace(/^\d+\s*$/gm,'')],{type:'text/vtt'}));src=obj}if(stop)return;const t=document.createElement('track');t.kind='subtitles';t.label=s.label;t.srclang=(s.languageCode||'en').slice(0,2);t.src=src;t.default=true;v.appendChild(t);t.track.mode='showing'})().catch(()=>{});return()=>{stop=true;if(obj)URL.revokeObjectURL(obj)}},[subs,subIndex]);
+ useEffect(()=>{const t=window.setTimeout(()=>setSlowMessage(true),8000);return()=>window.clearTimeout(t)},[]);
+ const unlock=()=>{if(video.current&&mutedFallback.current){video.current.muted=false;mutedFallback.current=false}},togglePlay=()=>{unlock();if(video.current?.paused)void video.current.play();else video.current?.pause()},seek=(n:number)=>{if(video.current)video.current.currentTime=Math.max(0,Math.min(video.current.duration||Infinity,video.current.currentTime+n))},changeLanguage=(code:string)=>{const i=sources.findIndex(s=>s.languageCode===code||s.availableLanguages?.includes(code));if(i>=0&&i!==active){setBusy(true);setActive(i)}setSubIndex(subs.findIndex(s=>s.languageCode===code))},exit=()=>{window.parent.postMessage({type:'LUMINA_PLAYER_EXIT'},'*');window.dispatchEvent(new CustomEvent('lumina-player-exit'))};
+ useEffect(()=>{const move=(d:number)=>{const els=Array.from(document.querySelectorAll<HTMLElement>('.control-dock button,.menu button,.menu select')).filter(e=>e.offsetParent!==null);if(!els.length)return;const i=els.indexOf(document.activeElement as HTMLElement);els[(i+d+els.length)%els.length].focus()};const key=(e:KeyboardEvent)=>{const el=e.target as HTMLElement|null,inMenu=!!el?.closest('.menu'),inControls=!!el?.closest('.control-dock');if(e.key==='ArrowUp'||e.key==='ArrowDown'){if(!inControls&&!inMenu){e.preventDefault();document.querySelector<HTMLButtonElement>('.control-dock button')?.focus()}else if(inMenu){e.preventDefault();move(e.key==='ArrowDown'?1:-1)}else if(e.key==='ArrowUp'){e.preventDefault();document.querySelector<HTMLElement>('.menu button,.menu select')?.focus()}return}if(e.key==='ArrowLeft'||e.key==='ArrowRight'){if(inMenu||inControls){e.preventDefault();move(e.key==='ArrowRight'?1:-1)}else{e.preventDefault();seek(e.key==='ArrowRight'?10:-10)}}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[sources,active,settings,languageMenu]);
+ const fmt=(n:number)=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'0:00';
+ return <main className="player-shell" onPointerDown={unlock}>
+  <video ref={video} className="video" playsInline autoPlay onTimeUpdate={()=>setClock(video.current?.currentTime||0)} onDurationChange={()=>setDuration(video.current?.duration||0)} onPlay={()=>{setPlaying(true);setStarted(true);setBusy(false)}} onPause={()=>setPlaying(false)} onClick={togglePlay}/>
+  <div className="shade"/>
+  {!started&&<div className="preplay">{meta.poster&&<img className="poster" src={meta.poster} alt=""/>}<div className="preplay-copy"><span className="eyebrow">{type==='tv'?`SEASON ${season} · EPISODE ${episode}`:'NOW PLAYING'}</span><h1>{title}{type==='tv'&&meta.episodeTitle&&<small>{meta.episodeTitle}</small>}</h1><p>{summary||'Your entertainment is getting ready.'}</p></div></div>}
+  {started&&!playing&&<div className="paused-overlay"><div className="paused-copy"><span className="eyebrow">PAUSED</span><h2>{title}{type==='tv'&&meta.episodeTitle&&<small>{meta.episodeTitle}</small>}</h2><p>{summary}</p></div></div>}
+  <header className="topbar"><div className="brand"><span className="brand-mark">L</span>LUMINA</div><div className="media-title">{title}</div></header>
+  {busy&&<div className="center-state"><LoaderCircle className="spin" size={38}/><span>{slowMessage?'Sorry for the delay — we’re doing our best to bring you the best quality.':'Preparing your experience'}</span></div>}
+  {errorMessage&&!busy&&<div className="center-state error"><span>{errorMessage}</span><button onClick={()=>{failed.current.clear();setErrorMessage('');setBusy(true);setActive(0)}}>Try again</button></div>}
+  <div className="control-dock"><div className="timeline"><span>{fmt(clock)}</span><input aria-label="Seek" type="range" min="0" max={duration||100} value={Math.min(clock,duration||100)} onChange={e=>{if(video.current)video.current.currentTime=Number(e.target.value)}}/><span>{fmt(duration)}</span></div><div className="control-row"><div className="control-group"><button aria-label={playing?'Pause':'Play'} onClick={togglePlay}>{playing?<Pause/>:<Play/>}</button><button aria-label="Volume down" onClick={()=>setVolume(v=>Math.max(0,+(v-.1).toFixed(2)))}><VolumeX/></button><button aria-label="Volume up" onClick={()=>setVolume(v=>Math.min(1,+(v+.1).toFixed(2)))}><Volume2/></button></div><div className="control-group"><button aria-label="Languages and subtitles" onClick={()=>{setLanguageMenu(v=>!v);setSettings(false)}}><Subtitles/></button><button aria-label="Settings" onClick={()=>{setSettings(v=>!v);setLanguageMenu(false)}}><Settings/></button><button aria-label="Exit player" onClick={exit}><LogOut/></button></div></div></div>
+  {settings&&<section className="menu" role="dialog" aria-label="Playback settings"><h3>Playback settings</h3><label>Quality<select value={quality} onChange={e=>{const n=Number(e.target.value);setQuality(n);if(hls.current)hls.current.currentLevel=n}}><option value={-1}>Auto</option>{(hls.current?.levels||[]).map((l,i)=><option key={i} value={i}>{l.height}p</option>)}</select></label><label>Playback speed<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[.5,.75,1,1.25,1.5,1.75,2].map(n=><option key={n} value={n}>{n}×</option>)}</select></label><button onClick={()=>{setSettings(false);setLanguageMenu(true)}}>Audio & subtitle language</button></section>}
+  {languageMenu&&<section className="menu subtitles" role="dialog" aria-label="Language selection"><h3>Audio & subtitle language</h3><div className="language-list">{languages.map(code=><button key={code} className={selectedLanguage===code?'selected':''} onClick={()=>changeLanguage(code)}><span>{languageName(code)}</span>{selectedLanguage===code&&<Check size={17}/>}</button>)}{subs.map((s,i)=><button key={s.id} className={subIndex===i?'selected':''} onClick={()=>setSubIndex(i)}><span>Subtitles · {s.label}</span>{subIndex===i&&<Check size={17}/>}</button>)}<button className={subIndex===-1?'selected':''} onClick={()=>setSubIndex(-1)}>Subtitles off{subIndex===-1&&<Check size={17}/>}</button>{!languages.length&&!subs.length&&<p>No additional languages available.</p>}</div></section>}
+ </main>
 }
-
-function isEnglish(source: StreamSource) {
-  return source.languageCode === 'en' || source.availableLanguages?.includes('en') || /english/i.test(source.language);
-}
-function isEnglishLanguage(value: string) {
-  return /^(en|eng|english)$/i.test(value.trim()) || /english/i.test(value);
-}
-function languageName(code: string) {
-  try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); }
-  catch { return code.toUpperCase(); }
-}
-function time(seconds: number) {
-  if (!Number.isFinite(seconds)) return '0:00';
-  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
-}
+function isEnglish(s:StreamSource){return s.languageCode==='en'||s.availableLanguages?.includes('en')||/english/i.test(s.language)}
+function isEnglishLanguage(v:string){return /^(en|eng|english)$/i.test(v.trim())||/english/i.test(v)}
+function languageName(c:string){try{return new Intl.DisplayNames(['en'],{type:'language'}).of(c)||c.toUpperCase()}catch{return c.toUpperCase()}}
