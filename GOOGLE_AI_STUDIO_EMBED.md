@@ -94,7 +94,7 @@ Your endpoint should return a 2xx response when the item is saved. Configure COR
 
 **Security:** a token delivered to browser JavaScript is not secret; users can inspect it in DevTools. For production, prefer a short-lived, user-scoped token or a host/backend proxy. Never expose a long-lived server secret in the React app.
 
-The player also continues to send `LUMINA_ADD_TO_WATCHLIST` to the parent for compatibility. It sends `LUMINA_WATCHLIST_RESULT` after the API request, with `data.success` and the media data (or an error).
+The player also continues to send `LUMINA_ADD_TO_WATCHLIST` to the parent for compatibility. When you have configured the player's API request above, treat this message as a notification only—do not POST it again from the host or you will create duplicate watchlist entries. The player sends `LUMINA_WATCHLIST_RESULT` after the API request, with `data.success` and the media data (or an error).
 
 ## 3. Telemetry and Continue Watching
 
