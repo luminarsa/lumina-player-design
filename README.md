@@ -39,7 +39,7 @@ All settings are optional:
 | `brand` | `brand=Paramount%2B` | Brand text in the player header (preferred). `logo` remains supported as a legacy alias. |
 | `mark` | `mark=P` | Logo mark/initial. Defaults to the first character of `logo`; Disney defaults to `D`. |
 | `title` | `title=Finding%20Nemo` | Optional fallback title. |
-| `api` | `api=https%3A%2F%2F...` | Optional aggregator base URL override. |
+| `api` | `api=https%3A%2F%2F...` | Optional aggregator base URL override. |\n\nBranding example: `?brand=My%20Stream&mark=M&color=%23ff4f87`. The brand text and mark are independent; `color` accepts a hex value with or without `#`.
 
 The player does not currently implement Skip Intro. It will be added when a reliable intro-timestamp source is available.
 
@@ -68,7 +68,7 @@ Use the TMDB **API Read Access Token** as a Bearer token. The player uses it for
 - Watchlist integration sends `LUMINA_ADD_TO_WATCHLIST` to the embedding parent with current media metadata and dispatches a `lumina-add-to-watchlist` window event.
 - Exit sends `LUMINA_PLAYER_EXIT` to the embedding parent and dispatches `lumina-player-exit`.
 
-## Host-site telemetry
+## Host-site watchlist configuration\n\nSend configuration from the host page after the iframe loads. Keep the endpoint and token out of the iframe URL:\n\n```js\nconst PLAYER_ORIGIN = 'https://YOUR-PLAYER-DOMAIN';\nconst frame = document.querySelector('#lumina-player');\nframe.addEventListener('load', () => {\n  frame.contentWindow.postMessage({\n    type: 'LUMINA_CONFIG',\n    data: {\n      watchlist: {\n        url: 'https://YOUR-SITE-API.example.com/api/watchlist',\n        token: 'USER_ACCESS_TOKEN',\n        method: 'POST'\n      }\n    }\n  }, PLAYER_ORIGIN);\n});\n```\n\nThe player sends JSON with `type`, `id`, `tmdbId`, `mediaType`, `title`, `poster`, `overview`, `addedAt`, and (for TV) `season` and `episode`. Your endpoint should accept this shape or adapt it in a server-side proxy. On success/failure, the player posts `LUMINA_WATCHLIST_RESULT` to the parent with `data.success` and the media payload. Configure CORS on your API to allow your player origin. A bearer token in browser code is visible to the end user even when sent by `postMessage`; for production, use a short-lived scoped token or a host/backend proxy rather than a long-lived secret.\n\n## Host-site telemetry
 
 The player does not persist or cache watch history. It periodically sends progress to the parent page using `window.postMessage`. The host site owns persistence and should validate `event.origin` against its deployed player origin before accepting messages.
 
