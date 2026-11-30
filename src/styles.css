@@ -14,3 +14,5 @@ input[type=range]{accent-color:var(--accent)}
 .next-episode i{position:absolute;left:0;bottom:0;height:4px;background:var(--accent);transition:width .8s linear}
 .next-episode:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(max-width:700px){.next-episode{right:14px;bottom:100px}.paused-copy{width:90vw}}
+
+.brand-mark.disney-mark{border:0;border-radius:0;font-family:Georgia,serif;font-size:30px;font-weight:700;font-style:italic;transform:scale(1.18);}
