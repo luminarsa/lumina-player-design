@@ -16,3 +16,9 @@ input[type=range]{accent-color:var(--accent)}
 @media(max-width:700px){.next-episode{right:14px;bottom:100px}.paused-copy{width:90vw}}
 
 .brand-mark.disney-mark{border:0;border-radius:0;font-family:Georgia,serif;font-size:30px;font-weight:700;font-style:italic;transform:scale(1.18);}
+
+/* TV episode navigation */
+.episode-selector{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:1px solid #ffffff20}
+.episode-selector button{width:100%;justify-content:flex-start;text-align:left;background:#ffffff0b;border:1px solid #ffffff16;font-size:12px;min-height:40px}
+.episode-selector button:disabled{opacity:.35;cursor:default}
+.episode-selector button:not(:disabled):hover{background:#ffffff20}
