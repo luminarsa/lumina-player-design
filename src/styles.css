@@ -22,3 +22,7 @@ input[type=range]{accent-color:var(--accent)}
 .episode-selector button{width:100%;justify-content:flex-start;text-align:left;background:#ffffff0b;border:1px solid #ffffff16;font-size:12px;min-height:40px}
 .episode-selector button:disabled{opacity:.35;cursor:default}
 .episode-selector button:not(:disabled):hover{background:#ffffff20}
+
+/* Slightly larger player identity */
+.topbar .brand{font-size:14px;gap:10px}
+.topbar .brand-mark{width:30px;height:30px;font-size:18px}
