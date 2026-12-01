@@ -55,9 +55,15 @@ function configureLumina(frame: HTMLIFrameElement) {
     {
       type: 'LUMINA_CONFIG',
       data: {
+        // User-scoped bearer token used by Lumina for its own telemetry API calls.
+        // Do not place this token in the iframe URL.
+        bearerToken: userAccessToken,
+        // Supply the platform UUID when available; null is allowed.
+        platformId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
         watchlist: {
           url: WATCHLIST_ENDPOINT,
           token: userAccessToken,
+          platformId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
           method: 'POST'
         }
       }
@@ -96,7 +102,17 @@ Your endpoint should return a 2xx response when the item is saved. Configure COR
 
 The player also continues to send `LUMINA_ADD_TO_WATCHLIST` to the parent for compatibility. When you have configured the player's API request above, treat this message as a notification only—do not POST it again from the host or you will create duplicate watchlist entries. The player sends `LUMINA_WATCHLIST_RESULT` after the API request, with `data.success` and the media data (or an error).
 
-## 3. Telemetry and Continue Watching
+## 3. Lumina server telemetry
+
+The player also creates and updates playback sessions directly on your Lumina backend. Configure the Render environment variable:
+
+- `VITE_LUMINA_API_URL=https://unified-streaming-backend.onrender.com`
+
+The player creates a session when playback first starts, then sends a progress event after each 60 seconds of actual playback-time advancement. It also sends play, pause, seeked and ended events. Requests use the `bearerToken` and optional `platformId` delivered in `LUMINA_CONFIG`. If no bearer token is provided, the player does not create a telemetry session or send telemetry events. For movies, season and episode are null; for TV, the current season and episode are included. The player generates UUIDs for the client session key and each event key.
+
+The player does not store or expose the server's telemetry session ID to the host. Your host can continue to use the `PLAYER_EVENT` and `MEDIA_DATA` postMessage events for its own Continue Watching feature.
+
+## 4. Telemetry and Continue Watching
 
 Lumina does not save watch history. The host site owns the Continue Watching database and should persist/merge the data it receives.
 
