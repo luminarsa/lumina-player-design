@@ -34,3 +34,11 @@ input[type=range]{accent-color:var(--accent)}
 .loading-exit:hover,.loading-exit:focus-visible{background:#ffffff25;border-color:#fff;outline:2px solid #fff;outline-offset:3px}
 .center-state.error{z-index:10;background:#000e;pointer-events:auto}
 .center-state.error>span{max-width:min(90vw,520px);font-size:clamp(17px,2vw,22px);line-height:1.5}
+
+/* Loading keeps the artwork and synopsis visible beneath the centered spinner. */
+.loading-state{background:transparent;z-index:4}
+.loading-state .spin{color:var(--accent);stroke:var(--accent);filter:drop-shadow(0 2px 12px #000)}
+.loading-state>span{color:#fff;text-shadow:0 2px 8px #000}
+.loading-state .loading-exit{position:absolute;right:28px;bottom:24px;margin:0;z-index:12;border-color:var(--accent);color:var(--accent);background:#000a}
+.loading-state .loading-exit:hover,.loading-state .loading-exit:focus-visible{background:var(--accent);color:#080808;border-color:var(--accent)}
+@media(max-width:700px){.loading-state .loading-exit{right:16px;bottom:16px}}
