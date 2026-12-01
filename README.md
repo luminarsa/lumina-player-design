@@ -99,3 +99,8 @@ window.addEventListener('message', (event) => {
 Create a Static Site from `luminarsa/lumina-player-design`, branch `main`; build command `npm install && npm run build`; publish directory `dist`. Configure the environment variables above. The `public/_redirects` file routes deep-link embed URLs back to the SPA.
 
 The embedding host should use a full-size iframe with `allow="autoplay; fullscreen; picture-in-picture"` and listen for `LUMINA_PLAYER_EXIT` to close its player view.
+
+
+## Parent website origin
+
+Configure `VITE_PARENT_SITE_URL` in the Render Static Site environment to the exact origin of the website embedding the player, for example `https://lumina-tv-wa.onrender.com` (no trailing slash). The player uses this origin as the `postMessage` target and accepts `LUMINA_CONFIG` only from this origin. Update this environment variable when the parent website domain changes, then trigger a new deploy because Vite environment variables are embedded at build time. If unset, wildcard messaging remains enabled for local development only.
