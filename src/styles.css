@@ -26,3 +26,11 @@ input[type=range]{accent-color:var(--accent)}
 /* Slightly larger player identity */
 .topbar .brand{font-size:16px;gap:12px}
 .topbar .brand-mark{width:36px;height:36px;font-size:21px}
+
+/* Loading is a dedicated state: no playback controls are exposed until frames begin. */
+.loading-state{z-index:10;background:#000b;pointer-events:auto}
+.loading-state>span{max-width:min(90vw,420px);line-height:1.5;color:#eee}
+.loading-exit{display:inline-flex;align-items:center;justify-content:center;gap:9px;margin-top:12px;min-height:44px;padding:10px 20px;border:1px solid #ffffff65;border-radius:8px;background:#ffffff12;color:#fff;font:inherit;font-size:13px;font-weight:650;letter-spacing:.04em;cursor:pointer}
+.loading-exit:hover,.loading-exit:focus-visible{background:#ffffff25;border-color:#fff;outline:2px solid #fff;outline-offset:3px}
+.center-state.error{z-index:10;background:#000e;pointer-events:auto}
+.center-state.error>span{max-width:min(90vw,520px);font-size:clamp(17px,2vw,22px);line-height:1.5}
