@@ -81,7 +81,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         language,
         languageCode: languageCode(variant.language_code || language),
         availableLanguages: languages,
-        quality: str(variant.quality, 'Auto'),
+        quality: str(variant.quality || variant.resolution || variant.height || variant.video_quality, 'Auto'),
         mimeType: str(variant.type || resolver.format),
         headers: variant.metadata?.headers
       });
