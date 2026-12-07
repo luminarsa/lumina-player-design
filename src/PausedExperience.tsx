@@ -90,7 +90,7 @@ export default function PausedExperience(p: Props) {
         <div className="paused-panel-title"><Tv size={19}/> Episodes &amp; More</div>
         <label className="season-select">Season <select value={season} onChange={e => setSeason(Number(e.target.value))}>{Array.from({ length: Math.max(1, p.seasons || 1) }, (_, i) => i + 1).map(n => <option key={n} value={n}>Season {n}</option>)}</select></label>
         <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes" onScroll={handleWheelScroll}>
-          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map(e => <article className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
+          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map((e, index) => <article data-wheel-index={index} data-wheel-focused={wheelFocus === index} style={wheelTransform(index)} className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
             <button className="episode-image-target" style={counterRotate(index)} onFocus={() => setWheelFocus(index)} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
               <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
             </button>
