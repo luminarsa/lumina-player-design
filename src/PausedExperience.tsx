@@ -43,7 +43,7 @@ export default function PausedExperience(p: Props) {
     const index = Number(nearest.dataset.wheelIndex);
     if (Number.isFinite(index)) { setWheelFocus(index); }
   };
-  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
+  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || normalizeLanguage(s.language) || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
   const qualityOptions = useMemo(() => {
     const seen = new Set<string>();
     return [
@@ -63,7 +63,7 @@ export default function PausedExperience(p: Props) {
     return () => controller.abort();
   }, [panel, season, p.tmdbId, p.tmdbToken, p.type]);
   const activeSource = p.sources[p.activeSource];
-  const activeLanguage = activeSource?.languageCode || activeSource?.language || '';
+  const activeLanguage = activeSource?.languageCode || normalizeLanguage(activeSource?.language || '') || '';
   const currentQualityIndex = useMemo(() => {
     if (p.quality?.toLowerCase() === 'auto') return 0;
     const candidates = [p.quality, p.playbackResolution, activeSource?.quality, activeSource?.advertisedQuality].filter(Boolean) as string[];
