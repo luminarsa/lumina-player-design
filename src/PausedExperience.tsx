@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from 'react';
-import { createPortal } from 'react-dom';
 import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
 import type { StreamSource, SubtitleTrack } from './types';
 
@@ -23,16 +22,8 @@ export default function PausedExperience(p: Props) {
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [season, setSeason] = useState(p.season);
   const [wheelFocus, setWheelFocus] = useState(0);
-  const portalHostRef = useRef<HTMLDivElement>(null);
-  const [focusPortal, setFocusPortal] = useState<{ node: HTMLElement; top: number; left: number; width: number; height: number } | null>(null);
-  const syncFocusPortal = (item: HTMLElement | null) => {
-    if (!item) { setFocusPortal(null); return; }
-    const r = item.getBoundingClientRect();
-    const clone = item.cloneNode(true) as HTMLElement;
-    clone.removeAttribute('data-wheel-index'); clone.removeAttribute('data-wheel-focused');
-    clone.style.transform = 'none'; clone.style.opacity = '1'; clone.style.filter = 'none'; clone.style.width = '100%'; clone.style.height = '100%'; clone.style.maxHeight = 'none'; clone.style.zIndex = '1';
-    setFocusPortal({ node: clone, top: r.top, left: r.left, width: r.width, height: r.height });
-  };
+  const experienceRef = useRef<HTMLElement>(null);
+
   const wheelTransform = (index: number): CSSProperties => {
     const offset = index - wheelFocus;
     const distance = Math.min(Math.abs(offset), 4);
@@ -50,7 +41,7 @@ export default function PausedExperience(p: Props) {
     if (!items.length) return;
     const nearest = items.reduce((best, item) => Math.abs(item.getBoundingClientRect().top + item.offsetHeight / 2 - center) < Math.abs(best.getBoundingClientRect().top + best.offsetHeight / 2 - center) ? item : best);
     const index = Number(nearest.dataset.wheelIndex);
-    if (Number.isFinite(index)) { setWheelFocus(index); syncFocusPortal(nearest); }
+    if (Number.isFinite(index)) { setWheelFocus(index); }
   };
   const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
   const qualityOptions = useMemo(() => {
@@ -72,15 +63,38 @@ export default function PausedExperience(p: Props) {
     return () => controller.abort();
   }, [panel, season, p.tmdbId, p.tmdbToken, p.type]);
   const activeSource = p.sources[p.activeSource];
-  const activeLanguage = activeSource?.languageCode || audioLanguages.find(code => code === activeSource?.language || langName(code).toLowerCase() === (activeSource?.language || '').toLowerCase()) || activeSource?.language || '';
-  const currentQualityIndex = p.quality === 'Auto' ? 0 : Math.max(0, qualityOptions.findIndex(o => o.value === p.quality || o.value === 'source:' + p.sources[p.activeSource]?.id) + 1);
-  const currentLanguageIndex = Math.max(0, audioLanguages.findIndex(code => code === activeLanguage));
-  useEffect(() => { if (panel === 'episodes') setWheelFocus(Math.max(0, episodes.findIndex(e => e.episode_number === p.episode && season === p.season))); else if (panel === 'settings') setWheelFocus(tab === 'quality' ? currentQualityIndex : currentLanguageIndex); setFocusPortal(null); }, [panel, tab, season, episodes, currentQualityIndex, currentLanguageIndex]);
-  useEffect(() => { if (panel === 'details') return; const timer = window.setTimeout(() => { const wheel = document.querySelector<HTMLElement>('.paused-floating-wheel .vertical-wheel'); const item = wheel?.querySelector<HTMLElement>('[data-wheel-index="' + wheelFocus + '"]'); if (item) { item.scrollIntoView({ block: 'center', behavior: 'auto' }); const target = item.matches('button') ? item : item.querySelector<HTMLElement>('button') || item; target.focus({ preventScroll: true }); syncFocusPortal(item); } }, 0); return () => window.clearTimeout(timer); }, [panel, tab, wheelFocus, episodes]);
-  useEffect(() => { if (portalHostRef.current && focusPortal?.node) portalHostRef.current.replaceChildren(focusPortal.node); }, [focusPortal]);
-  const closePanel = () => { setFocusPortal(null); setPanel('details'); };
+  const activeLanguage = activeSource?.languageCode || activeSource?.language || '';
+  const currentQualityIndex = useMemo(() => {
+    if (p.quality?.toLowerCase() === 'auto') return 0;
+    const candidates = [p.quality, p.playbackResolution, activeSource?.quality, activeSource?.advertisedQuality].filter(Boolean) as string[];
+    let found = qualityOptions.findIndex(o => candidates.some(v => o.value === v || normalizeQuality(o.label) === normalizeQuality(v)));
+    if (found < 0 && activeSource) found = qualityOptions.findIndex(o => o.value === 'source:' + activeSource.id);
+    return found < 0 ? 0 : found + 1;
+  }, [p.quality, p.playbackResolution, activeSource, qualityOptions]);
+  const currentLanguageIndex = useMemo(() => {
+    const normalized = normalizeLanguage(activeLanguage);
+    const found = audioLanguages.findIndex(code => normalizeLanguage(code) === normalized);
+    return found < 0 ? 0 : found;
+  }, [activeLanguage, audioLanguages]);
+  const targetWheelIndex = panel === 'episodes'
+    ? Math.max(0, episodes.findIndex(e => e.episode_number === p.episode && season === p.season))
+    : panel === 'settings' ? (tab === 'quality' ? currentQualityIndex : currentLanguageIndex) : 0;
+  useEffect(() => {
+    if (panel === 'details') return;
+    setWheelFocus(targetWheelIndex);
+    const frame = window.requestAnimationFrame(() => {
+      const wheel = experienceRef.current?.querySelector<HTMLElement>('.paused-floating-wheel .vertical-wheel');
+      const item = wheel?.querySelector<HTMLElement>('[data-wheel-index="' + targetWheelIndex + '"]');
+      if (!item) return;
+      item.scrollIntoView({ block: 'center', behavior: 'auto' });
+      const target = item.matches('button') ? item : item.querySelector<HTMLElement>('button');
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [panel, tab, season, episodes, targetWheelIndex]);
+  const closePanel = () => setPanel('details');
   function langName(code: string) { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } }
-  return <section className="paused-experience" aria-label="Paused playback">
+  return <section ref={experienceRef} className="paused-experience" aria-label="Paused playback">
     <div className="paused-details">
       <div className="paused-platform">{p.platform}</div>
       <div className="paused-word">PAUSED</div>
@@ -120,7 +134,7 @@ export default function PausedExperience(p: Props) {
       <div className="paused-floating-wheel">
         {panel === 'episodes' ? <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes" onScroll={handleWheelScroll}>
           {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map((e, index) => <article data-wheel-index={index} data-wheel-focused={wheelFocus === index} style={wheelTransform(index)} className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
-            <button className="episode-image-target" style={counterRotate(index)} onFocus={e => { setWheelFocus(index); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
+            <button className="episode-image-target" style={counterRotate(index)} onFocus={e => { setWheelFocus(index); }} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
               <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
             </button>
             <span className="episode-wheel-copy" style={counterRotate(index)}><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
@@ -139,10 +153,30 @@ export default function PausedExperience(p: Props) {
         </div>}
       </div>
     </div>}
-  {focusPortal && createPortal(<div ref={portalHostRef} className="wheel-focus-portal" style={{ top: focusPortal.top, left: focusPortal.left, width: focusPortal.width, height: focusPortal.height }} />, document.body)}
   </section>;
 }
-function isEnglish(value: string) { return value.toLowerCase() === 'en' || value.toLowerCase().startsWith('en-') || value.toLowerCase() === 'english'; }
+function isEnglish(value: string) { return ['en','eng','english'].includes(value.trim().toLowerCase()) || value.trim().toLowerCase().startsWith('en-'); }
+function normalizeLanguage(value: string) {
+  const v = value.trim().toLowerCase().replace(/_/g, '-');
+  if (['en','eng','english'].includes(v) || v.startsWith('en-')) return 'en';
+  if (['es','spa','spanish'].includes(v)) return 'es';
+  if (['fr','fra','fre','french'].includes(v)) return 'fr';
+  if (['de','deu','ger','german'].includes(v)) return 'de';
+  if (['pt','por','portuguese'].includes(v)) return 'pt';
+  if (['ja','jpn','japanese'].includes(v)) return 'ja';
+  if (['ko','kor','korean'].includes(v)) return 'ko';
+  if (['zh','zho','chi','chinese'].includes(v)) return 'zh';
+  return v.split('-')[0];
+}
+function normalizeQuality(value: string) {
+  const v = value.toLowerCase().replace(/\\s+/g, '');
+  if (/auto/.test(v)) return 'auto';
+  if (/8k|4320/.test(v)) return '4320';
+  if (/4k|uhd|2160/.test(v)) return '2160';
+  if (/2k|1440/.test(v)) return '1440';
+  const match = v.match(/(\\d{3,4})p?/);
+  return match ? match[1] : v;
+}
 function qualityRank(label: string) {
   const text = label.toLowerCase();
   if (text.includes('8k') || text.includes('4320p')) return 4320;
