@@ -89,7 +89,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     for (const [index, variant] of (Array.isArray(resolver.variants) ? resolver.variants : []).entries()) {
       if (!variant || typeof variant !== 'object') continue;
       const details = variant.url_details || {};
-      const rawCandidates = Array.isArray(details.playback_candidates)
+      const rawCandidates: string[] = Array.isArray(details.playback_candidates)
         ? details.playback_candidates.map(candidateUrl).filter(Boolean)
         : [];
       const original = str(variant.url || details.original_url || details.upstream_url).trim();
@@ -97,14 +97,14 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
       // Direct file resolvers (including x8rr/VidLink) must not be silently
       // replaced by an empty proxy placeholder. Proxy candidates remain fallbacks.
-      const orderedUrls = urlKind === 'direct'
+      const orderedUrls: unknown[] = urlKind === 'direct'
         ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
         : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
       const selected = orderedUrls.map((value: unknown) => str(value).trim()).find((value: string) => /^https?:\/\//i.test(value));
       const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
       if (!/^https?:\/\//i.test(url)) continue;
       const fallbackUrl = orderedUrls.map(value => str(value).trim())
-        .find(value => /^https?:\/\//i.test(value) && absolute(value, base) !== url) || '';
+        .find((value: string) => /^https?:\/\//i.test(value) && absolute(value, base) !== url) || '';
 
       const language = str(variant.language_name || variant.language || variant.language_code, 'Unknown');
       const multiLanguages = Array.isArray(variant.multi_languages)
@@ -130,7 +130,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         resolverId: str(resolver.id || resolver.resolve_engine),
         url,
         fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
-        candidateUrls: [...new Set([url, ...rawCandidates.map(value => absolute(value, base)), proxy ? absolute(proxy, base) : ''].filter(Boolean))],
+        candidateUrls: [...new Set([url, ...rawCandidates.map((value: string) => absolute(value, base)), proxy ? absolute(proxy, base) : ''].filter(Boolean))],
         title: str(resolver.label || resolver.engine_tag || resolver.resolve_engine, 'Source'),
         language,
         languageCode: languageCode(variant.language_code || language),
