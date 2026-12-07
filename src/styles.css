@@ -222,3 +222,68 @@ input[type=range]{accent-color:var(--accent)}
 @media(prefers-reduced-motion:reduce){
   .wheel-option,.wheel-option>span,.wheel-option>svg,.episode-wheel-card,.episode-wheel-copy,.episode-image-target{transition:none!important}
 }
+
+
+/* Floating paused-menu wheel: keep the player overlay, remove the nested-card feel. */
+.paused-subpanel{
+  background:color-mix(in srgb,var(--accent) 9%,rgba(3,5,9,.52))!important;
+  border:0!important;
+  outline:0!important;
+  border-radius:clamp(16px,2vw,26px);
+  box-shadow:none!important;
+  backdrop-filter:blur(14px);
+  overflow:visible;
+  min-height:0;
+}
+.paused-subpanel-header{flex:0 0 auto}
+.paused-panel-title,.paused-tabs,.paused-quality-status,.season-select{flex:0 0 auto}
+.vertical-wheel{
+  flex:1 1 0;
+  min-height:0;
+  max-height:100%;
+  overflow-x:hidden;
+  overflow-y:auto;
+  scrollbar-width:none;
+  -ms-overflow-style:none;
+  overscroll-behavior-y:contain;
+  -webkit-overflow-scrolling:touch;
+  touch-action:pan-y;
+  scroll-snap-type:y proximity;
+  padding:clamp(16px,2.6vh,34px) clamp(10px,1.2vw,18px);
+}
+.vertical-wheel::-webkit-scrollbar{display:none;width:0;height:0}
+.setting-wheel{gap:clamp(5px,1.15vh,12px);justify-content:center}
+.setting-wheel .wheel-option{
+  flex:0 1 auto;
+  min-height:clamp(54px,8.2vh,82px);
+  max-height:clamp(70px,10vh,94px);
+  padding:clamp(8px,1.2vh,14px) clamp(12px,1.4vw,20px);
+}
+.episode-wheel{gap:clamp(8px,1.4vh,14px)}
+.episode-wheel-card{flex:0 0 auto;min-height:clamp(88px,13vh,138px)}
+.episode-wheel-card img{height:clamp(62px,9vh,100px)}
+/* The wheel is an independent floating element, not a card inside the settings surface. */
+.setting-wheel,.episode-wheel{
+  background:transparent;
+  border:0;
+  outline:0;
+  box-shadow:none;
+}
+@media(max-width:760px){
+  .paused-subpanel{
+    background:color-mix(in srgb,var(--accent) 11%,rgba(3,5,9,.72))!important;
+    border:0!important;
+    box-shadow:none!important;
+    overflow:hidden;
+  }
+  .vertical-wheel{padding:14px 10px;scrollbar-width:none}
+  .setting-wheel .wheel-option{min-height:clamp(52px,8vh,68px);max-height:76px}
+}
+@media(max-height:620px){
+  .paused-subpanel{padding:8px 10px}
+  .paused-panel-title{margin-bottom:8px}
+  .paused-tabs{margin-bottom:5px}
+  .paused-quality-status{margin-bottom:5px;padding:6px 9px}
+  .vertical-wheel{padding-block:8px}
+  .setting-wheel .wheel-option{min-height:48px;max-height:58px}
+}
