@@ -287,3 +287,98 @@ input[type=range]{accent-color:var(--accent)}
   .vertical-wheel{padding-block:8px}
   .setting-wheel .wheel-option{min-height:48px;max-height:58px}
 }
+
+
+/* Paused menu rail: compact header at platform level, with the Ferris wheel floating below it. */
+.paused-experience{align-items:stretch}
+.paused-details{align-self:center}
+.paused-menu-rail{
+  position:relative;
+  width:min(51%,760px);
+  min-width:0;
+  height:min(56vh,520px);
+  max-height:100%;
+  align-self:center;
+  display:flex;
+  flex-direction:column;
+  gap:clamp(10px,1.5vh,18px);
+  transform:translateX(-1.6vw);
+}
+.paused-menu-rail .paused-subpanel{
+  position:relative;
+  inset:auto;
+  width:100%;
+  min-width:0;
+  max-height:none;
+  min-height:0;
+  flex:0 0 auto;
+  align-self:stretch;
+  transform:none;
+  overflow:visible;
+  padding:clamp(12px,1.5vw,20px);
+  border:0!important;
+  border-radius:clamp(16px,2vw,24px);
+  background:color-mix(in srgb,var(--accent) 9%,rgba(3,5,9,.52))!important;
+  box-shadow:none!important;
+  backdrop-filter:blur(14px);
+}
+.paused-menu-rail .paused-subpanel-header{margin-bottom:8px}
+.paused-menu-rail .paused-panel-title{margin-bottom:8px}
+.paused-menu-rail .paused-tabs{margin-bottom:6px}
+.paused-menu-rail .paused-quality-status{margin:0;padding:7px 10px}
+.paused-floating-wheel{
+  flex:1 1 0;
+  min-height:0;
+  width:100%;
+  overflow:hidden;
+  background:transparent;
+  border:0;
+  outline:0;
+  box-shadow:none;
+}
+.paused-floating-wheel .vertical-wheel{
+  width:100%;
+  height:100%;
+  max-height:100%;
+  min-height:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  scrollbar-width:none;
+  -ms-overflow-style:none;
+  overscroll-behavior-y:contain;
+  -webkit-overflow-scrolling:touch;
+  touch-action:pan-y;
+  background:transparent;
+  border:0;
+  outline:0;
+  box-shadow:none;
+  padding:clamp(12px,2vh,24px) clamp(10px,1.2vw,18px);
+}
+.paused-floating-wheel .vertical-wheel::-webkit-scrollbar{display:none;width:0;height:0}
+.paused-floating-wheel .setting-wheel{justify-content:center;gap:clamp(5px,1.15vh,12px)}
+.paused-floating-wheel .episode-wheel{gap:clamp(8px,1.4vh,14px)}
+@media(max-width:760px){
+  .paused-experience{align-items:stretch}
+  .paused-menu-rail{
+    position:absolute;
+    inset:12px 10px 92px;
+    width:auto;
+    height:auto;
+    max-height:none;
+    transform:none;
+    z-index:8;
+    gap:10px;
+  }
+  .paused-menu-rail .paused-subpanel{
+    padding:12px 12px;
+    background:color-mix(in srgb,var(--accent) 11%,rgba(3,5,9,.78))!important;
+  }
+  .paused-floating-wheel{min-height:0}
+}
+@media(max-height:620px){
+  .paused-menu-rail{height:min(58vh,420px)}
+  .paused-menu-rail .paused-subpanel{padding:8px 10px}
+  .paused-menu-rail .paused-panel-title{margin-bottom:5px}
+  .paused-menu-rail .paused-tabs{margin-bottom:3px}
+  .paused-floating-wheel .vertical-wheel{padding-block:8px}
+}
