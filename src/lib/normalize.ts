@@ -21,6 +21,7 @@ function languageCode(value: unknown): string {
 function qualityLabel(variant: any, resolver: any): string {
   const metadata = variant?.metadata || {};
   const video = variant?.video || metadata?.video || {};
+  const details = variant?.url_details || {};
   const candidates = [
     variant?.quality, variant?.resolution, variant?.height, variant?.video_quality,
     variant?.quality_label, variant?.resolution_label,
@@ -38,11 +39,21 @@ function qualityLabel(variant: any, resolver: any): string {
     }
   }
 
-  // Some resolvers omit the quality field but include it in the variant URL/name.
-  const hints = [variant?.url, variant?.name, variant?.title, variant?.filename, resolver?.label]
-    .filter((value): value is string => typeof value === 'string').join(' ');
+  const hints = [
+    variant?.url, details?.original_url, details?.upstream_url,
+    variant?.name, variant?.title, variant?.filename,
+    resolver?.label, resolver?.engine_tag
+  ].filter((value): value is string => typeof value === 'string').join(' ');
   const match = hints.match(/(?:4320|2160|1440|1080|720|576|540|480|360)\s*p?|\b(?:8k|4k|uhd|qhd|fhd)\b/i);
-  return match?.[0] || 'Auto';
+  return match?.[0] || 'Unknown';
+}
+
+function candidateUrl(candidate: any): string {
+  if (typeof candidate === 'string') return candidate.trim();
+  if (candidate && typeof candidate === 'object') {
+    return str(candidate.url || candidate.proxy_url || candidate.original_url || candidate.src).trim();
+  }
+  return '';
 }
 
 function normalizeSubtitle(track: any, index: number, base: string): SubtitleTrack | null {
@@ -75,14 +86,25 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     if (Array.isArray(resolver.subtitles)) subtitleRows.push(...resolver.subtitles);
     if (resolver.success === false) continue;
 
-    for (const [index, variant] of (resolver.variants || []).entries()) {
+    for (const [index, variant] of (Array.isArray(resolver.variants) ? resolver.variants : []).entries()) {
+      if (!variant || typeof variant !== 'object') continue;
       const details = variant.url_details || {};
-      const candidates = Array.isArray(details.playback_candidates)
-        ? details.playback_candidates.map((candidate: any) => str(candidate?.url)).filter(Boolean)
+      const rawCandidates = Array.isArray(details.playback_candidates)
+        ? details.playback_candidates.map(candidateUrl).filter(Boolean)
         : [];
-      const original = str(variant.url);
-      const url = candidates[0] || str(details.proxy_url) || absolute(original, base);
+      const original = str(variant.url || details.original_url || details.upstream_url).trim();
+      const proxy = str(details.proxy_url).trim();
+      const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
+      // Direct file resolvers (including x8rr/VidLink) must not be silently
+      // replaced by an empty proxy placeholder. Proxy candidates remain fallbacks.
+      const orderedUrls = urlKind === 'direct'
+        ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
+        : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
+      const selected = orderedUrls.map(value => str(value).trim()).find(value => /^https?:\/\//i.test(value));
+      const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
       if (!/^https?:\/\//i.test(url)) continue;
+      const fallbackUrl = orderedUrls.map(value => str(value).trim())
+        .find(value => /^https?:\/\//i.test(value) && absolute(value, base) !== url) || '';
 
       const language = str(variant.language_name || variant.language || variant.language_code, 'Unknown');
       const multiLanguages = Array.isArray(variant.multi_languages)
@@ -100,17 +122,25 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       if (Array.isArray(variant.available_subtitles)) subtitleRows.push(...variant.available_subtitles);
       else if (Array.isArray(variant.subtitles)) subtitleRows.push(...variant.subtitles);
 
+      const sourceType = str(variant.type || variant.format || resolver.format || details.format, 'unknown').toLowerCase();
+      const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver.metadata?.request_headers;
       streams.push({
-        id: str(resolver.id, 'resolver') + '-' + index + '-' + streams.length,
+        id: str(resolver.id, str(resolver.resolve_engine, 'resolver')) + '-' + index + '-' + streams.length,
+        resolverId: str(resolver.id || resolver.resolve_engine),
         url,
-        fallbackUrl: candidates[1] || '',
-        title: str(resolver.label || resolver.resolve_engine, 'Source'),
+        fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
+        candidateUrls: [...new Set([url, ...rawCandidates.map(value => absolute(value, base)), proxy ? absolute(proxy, base) : ''].filter(Boolean))],
+        title: str(resolver.label || resolver.engine_tag || resolver.resolve_engine, 'Source'),
         language,
         languageCode: languageCode(variant.language_code || language),
         availableLanguages: languages,
         quality: qualityLabel(variant, resolver),
-        mimeType: str(variant.type || resolver.format),
-        headers: variant.metadata?.headers
+        advertisedQuality: qualityLabel(variant, resolver),
+        sourceType,
+        urlKind,
+        mimeType: /mpegurl|m3u8/i.test(sourceType) ? 'application/vnd.apple.mpegurl' :
+          /mp4/i.test(sourceType) ? 'video/mp4' : str(variant.mime_type || variant.mimeType),
+        headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
       });
     }
   }
