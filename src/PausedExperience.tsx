@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type UIEvent } from 'react';
 import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
 import type { StreamSource, SubtitleTrack } from './types';
 
@@ -21,6 +21,26 @@ export default function PausedExperience(p: Props) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [season, setSeason] = useState(p.season);
+  const [wheelFocus, setWheelFocus] = useState(0);
+  const wheelTransform = (index: number): CSSProperties => {
+    const offset = index - wheelFocus;
+    const distance = Math.min(Math.abs(offset), 4);
+    const scale = offset === 0 ? 1.17 : Math.max(.76, 1 - distance * .085);
+    const opacity = offset === 0 ? 1 : Math.max(.22, .78 - distance * .16);
+    const rotate = Math.max(-26, Math.min(26, offset * -8));
+    const depth = offset === 0 ? 34 : -distance * 16;
+    return { transform: `perspective(900px) rotateX(${rotate}deg) translateZ(${depth}px) scale(${scale})`, opacity, filter: `saturate(${offset === 0 ? 1 : Math.max(.22, .72 - distance * .16)}) brightness(${offset === 0 ? 1.08 : Math.max(.48, .88 - distance * .12)})` };
+  };
+  const counterRotate = (index: number): CSSProperties => ({ transform: `rotateX(${Math.max(-26, Math.min(26, (index - wheelFocus) * 8))}deg)` });
+  const handleWheelScroll = (event: UIEvent<HTMLDivElement>) => {
+    const container = event.currentTarget;
+    const center = container.getBoundingClientRect().top + container.clientHeight / 2;
+    const items = Array.from(container.querySelectorAll<HTMLElement>('[data-wheel-index]'));
+    if (!items.length) return;
+    const nearest = items.reduce((best, item) => Math.abs(item.getBoundingClientRect().top + item.offsetHeight / 2 - center) < Math.abs(best.getBoundingClientRect().top + best.offsetHeight / 2 - center) ? item : best);
+    const index = Number(nearest.dataset.wheelIndex);
+    if (Number.isFinite(index)) setWheelFocus(index);
+  };
   const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))], [p.sources]);
   const qualityOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -69,12 +89,12 @@ export default function PausedExperience(p: Props) {
       {panel === 'episodes' ? <>
         <div className="paused-panel-title"><Tv size={19}/> Episodes &amp; More</div>
         <label className="season-select">Season <select value={season} onChange={e => setSeason(Number(e.target.value))}>{Array.from({ length: Math.max(1, p.seasons || 1) }, (_, i) => i + 1).map(n => <option key={n} value={n}>Season {n}</option>)}</select></label>
-        <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes">
-          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map(e => <article className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
-            <button className="episode-image-target" aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
+        <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes" onScroll={handleWheelScroll}>
+          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map((e, index) => <article data-wheel-index={index} data-wheel-focused={wheelFocus === index} style={wheelTransform(index)} className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
+            <button className="episode-image-target" style={counterRotate(index)} onFocus={() => setWheelFocus(index)} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
               <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
             </button>
-            <span className="episode-wheel-copy"><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
+            <span className="episode-wheel-copy" style={counterRotate(index)}><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
             {e.episode_number === p.episode && season === p.season && <Check className="episode-current-check" size={20}/>}
           </article>)}
           {!loadingEpisodes && !episodes.length && <div className="wheel-empty">Episode information is unavailable.</div>}
@@ -85,14 +105,14 @@ export default function PausedExperience(p: Props) {
           <button role="tab" aria-selected={tab === 'quality'} className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>Quality</button>
           <button role="tab" aria-selected={tab === 'language'} className={tab === 'language' ? 'active' : ''} onClick={() => setTab('language')}>Language</button>
         </div>
-        {tab === 'quality' ? <><div className="paused-quality-status">Current playback: {p.playbackResolution || p.sources[p.activeSource]?.quality || 'Detecting resolution…'}</div><div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options">
-          <button className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
-          {qualityOptions.map(o => <button key={o.value} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
+        {tab === 'quality' ? <><div className="paused-quality-status">Current playback: {p.playbackResolution || p.sources[p.activeSource]?.quality || 'Detecting resolution…'}</div><div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options" onScroll={handleWheelScroll}>
+          <button data-wheel-index={0} data-wheel-focused={wheelFocus === 0} style={wheelTransform(0)} onFocus={() => setWheelFocus(0)} className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span style={counterRotate(0)}><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
+          {qualityOptions.map((o, index) => <button key={o.value} data-wheel-index={index + 1} data-wheel-focused={wheelFocus === index + 1} style={wheelTransform(index + 1)} onFocus={() => setWheelFocus(index + 1)} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span style={counterRotate(index + 1)}><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
           {!qualityOptions.length && <div className="wheel-empty">No quality options reported.</div>}
-        </div></> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options">
-          {audioLanguages.map(code => <button key={code} className={(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) && <Check size={18}/>}</button>)}
-          {p.subtitles.map((s, i) => <button key={s.id} className="wheel-option" onClick={() => p.onSubtitle(i)}><span><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
-          <button className="wheel-option" onClick={() => p.onSubtitle(-1)}><span><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
+        </div></> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options" onScroll={handleWheelScroll}>
+          {audioLanguages.map(code => <button key={code} data-wheel-index={audioLanguages.indexOf(code)} data-wheel-focused={wheelFocus === audioLanguages.indexOf(code)} style={wheelTransform(audioLanguages.indexOf(code))} onFocus={() => setWheelFocus(audioLanguages.indexOf(code))} className={(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span style={counterRotate(audioLanguages.indexOf(code))}><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) && <Check size={18}/>}</button>)}
+          {p.subtitles.map((s, i) => <button key={s.id} data-wheel-index={audioLanguages.length + i} data-wheel-focused={wheelFocus === audioLanguages.length + i} style={wheelTransform(audioLanguages.length + i)} onFocus={() => setWheelFocus(audioLanguages.length + i)} className="wheel-option" onClick={() => p.onSubtitle(i)}><span style={counterRotate(audioLanguages.length + i)}><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
+          <button data-wheel-index={audioLanguages.length + p.subtitles.length} data-wheel-focused={wheelFocus === audioLanguages.length + p.subtitles.length} style={wheelTransform(audioLanguages.length + p.subtitles.length)} onFocus={() => setWheelFocus(audioLanguages.length + p.subtitles.length)} className="wheel-option" onClick={() => p.onSubtitle(-1)}><span style={counterRotate(audioLanguages.length + p.subtitles.length)}><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
           {!audioLanguages.length && !p.subtitles.length && <div className="wheel-empty">No additional languages available.</div>}
         </div>}
       </>}

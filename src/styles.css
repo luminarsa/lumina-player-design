@@ -144,3 +144,81 @@ input[type=range]{accent-color:var(--accent)}
 @media(max-width:760px){.paused-overlay{align-items:center;padding:18px 18px 96px;background:linear-gradient(90deg,#000e,#000a 75%,#0007)}.paused-experience{align-items:center;gap:10px}.paused-details{width:100%;max-height:100%;align-self:center}.paused-platform{font-size:clamp(22px,6vw,30px);margin-bottom:12px}.paused-subpanel{position:absolute;inset:12px 10px 92px;width:auto;min-width:0;max-height:none;padding:12px 10px;border:0;background:rgba(0,0,0,.88)}.episode-wheel-card{min-height:110px}.episode-wheel-card img{width:clamp(120px,32vw,160px);height:76px}.episode-image-target{flex-shrink:0}.wheel-option{min-height:68px}}
 @media(max-height:620px){.paused-overlay{padding-top:12px;padding-bottom:78px}.paused-platform{font-size:24px;margin-bottom:8px}.paused-subpanel{max-height:100%;padding-top:8px}.episode-wheel-card{min-height:94px}.episode-wheel-card img{height:68px}.wheel-option{min-height:58px}}
 @media(prefers-reduced-motion:reduce){.episode-wheel-card,.episode-image-target,.wheel-option,.paused-actions button,.control-group button{transition:none;animation:none}}
+
+
+/* Seamless platform-tinted Ferris-wheel option navigation */
+.paused-subpanel{
+  transform:translateX(-1.6vw);
+  border:0!important;
+  border-left:0!important;
+  background:color-mix(in srgb,var(--accent) 10%,rgba(3,5,9,.34))!important;
+  border-radius:22px;
+  padding:clamp(14px,1.8vw,26px);
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--accent) 13%,transparent),0 14px 44px rgba(0,0,0,.12);
+  backdrop-filter:blur(10px);
+}
+.paused-subpanel-header{border:0!important}
+.paused-tabs{border:0!important}
+.paused-tabs button.active:after{display:none}
+.paused-panel-title{ text-shadow:0 2px 18px #0008 }
+.vertical-wheel{
+  perspective:1000px;
+  perspective-origin:50% 50%;
+  transform-style:preserve-3d;
+  overflow-x:visible;
+  padding:clamp(24px,3vh,42px) 18px;
+  scroll-snap-type:y proximity;
+}
+.setting-wheel{gap:clamp(10px,1.8vh,18px)}
+.wheel-option{
+  position:relative;
+  transform-origin:50% 50%;
+  transform-style:preserve-3d;
+  will-change:transform,opacity,filter;
+  border:0!important;
+  border-radius:16px;
+  background:color-mix(in srgb,var(--accent) 5%,rgba(255,255,255,.025));
+  filter:saturate(.62);
+  transition:transform .38s cubic-bezier(.18,.82,.22,1),opacity .38s ease,filter .38s ease,background .3s ease,box-shadow .3s ease;
+}
+.wheel-option>span,.wheel-option>svg{transition:transform .38s cubic-bezier(.18,.82,.22,1),opacity .3s ease}
+.wheel-option.selected{border:0!important;outline:0!important;box-shadow:none!important}
+.wheel-option:focus-visible,.wheel-option[data-wheel-focused="true"]{
+  z-index:4;
+  background:color-mix(in srgb,var(--accent) 17%,rgba(255,255,255,.06));
+  filter:none;
+  box-shadow:0 12px 28px rgba(0,0,0,.22),inset 0 0 0 1px color-mix(in srgb,var(--accent) 28%,transparent);
+  outline:0;
+}
+.episode-wheel{gap:clamp(12px,2vh,20px)}
+.episode-wheel-card{
+  position:relative;
+  transform-origin:50% 50%;
+  transform-style:preserve-3d;
+  border:0!important;
+  border-radius:16px;
+  background:color-mix(in srgb,var(--accent) 4%,transparent);
+  filter:saturate(.58);
+  will-change:transform,opacity,filter;
+  transition:transform .38s cubic-bezier(.18,.82,.22,1),opacity .38s ease,filter .38s ease,background .3s ease;
+}
+.episode-wheel-card:focus-within,.episode-wheel-card[data-wheel-focused="true"]{
+  z-index:4;
+  background:color-mix(in srgb,var(--accent) 13%,transparent);
+  filter:none;
+  outline:0;
+}
+.episode-wheel-card.current{border:0!important}
+.episode-wheel-copy,.episode-image-target,.episode-current-check{
+  transform-style:preserve-3d;
+  transition:transform .38s cubic-bezier(.18,.82,.22,1);
+}
+.episode-image-target:focus-visible{outline:0;box-shadow:0 0 0 3px var(--accent),0 12px 30px #0009}
+.wheel-option:focus-visible strong,.episode-wheel-card:focus-within .episode-wheel-copy{ text-shadow:0 1px 14px color-mix(in srgb,var(--accent) 24%,transparent) }
+@media(max-width:760px){
+  .paused-subpanel{transform:translateX(-1vw);background:color-mix(in srgb,var(--accent) 12%,rgba(3,5,9,.76))!important;border-radius:18px;padding:14px 12px}
+  .vertical-wheel{padding:18px 12px}
+}
+@media(prefers-reduced-motion:reduce){
+  .wheel-option,.wheel-option>span,.wheel-option>svg,.episode-wheel-card,.episode-wheel-copy,.episode-image-target{transition:none!important}
+}
