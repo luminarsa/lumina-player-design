@@ -144,6 +144,6 @@ function qualityRank(label: string) {
   if (text.includes('8k') || text.includes('4320p')) return 4320;
   if (text.includes('4k') || text.includes('2160p') || text.includes('uhd')) return 2160;
   if (text.includes('1440p') || text.includes('2k')) return 1440;
-  const match = text.match(/(\\d{3,4})\\s*p/);
+  const match = text.match(/(\d{3,4})\s*p/);
   return match ? Number(match[1]) : -1;
 }
