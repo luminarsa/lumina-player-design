@@ -382,3 +382,8 @@ input[type=range]{accent-color:var(--accent)}
   .paused-menu-rail .paused-tabs{margin-bottom:3px}
   .paused-floating-wheel .vertical-wheel{padding-block:8px}
 }
+
+/* Match the floating wheel's lower edge to the paused action stack. */
+@media(min-width:761px){
+  .paused-menu-rail{height:auto;align-self:stretch;min-height:0}
+}
