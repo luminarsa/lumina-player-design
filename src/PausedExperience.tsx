@@ -70,11 +70,13 @@ export default function PausedExperience(p: Props) {
         <div className="paused-panel-title"><Tv size={19}/> Episodes &amp; More</div>
         <label className="season-select">Season <select value={season} onChange={e => setSeason(Number(e.target.value))}>{Array.from({ length: Math.max(1, p.seasons || 1) }, (_, i) => i + 1).map(n => <option key={n} value={n}>Season {n}</option>)}</select></label>
         <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes">
-          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map(e => <button className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id} onClick={() => p.onEpisode(e)}>
-            <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
+          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map(e => <article className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
+            <button className="episode-image-target" aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
+              <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
+            </button>
             <span className="episode-wheel-copy"><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
-            {e.episode_number === p.episode && season === p.season && <Check size={18}/>}
-          </button>)}
+            {e.episode_number === p.episode && season === p.season && <Check className="episode-current-check" size={20}/>}
+          </article>)}
           {!loadingEpisodes && !episodes.length && <div className="wheel-empty">Episode information is unavailable.</div>}
         </div>
       </> : <>
