@@ -52,7 +52,7 @@ export default function PausedExperience(p: Props) {
     const index = Number(nearest.dataset.wheelIndex);
     if (Number.isFinite(index)) { setWheelFocus(index); syncFocusPortal(nearest); }
   };
-  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || s.language || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
+  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
   const qualityOptions = useMemo(() => {
     const seen = new Set<string>();
     return [
