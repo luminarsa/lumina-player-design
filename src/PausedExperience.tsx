@@ -180,7 +180,7 @@ function normalizeQuality(value: string) {
   return match ? match[1] : v;
 }
 function qualityRank(label: string) {
-  const text = label.toLowerCase().replace(/\\s+/g, '');
+  const text = label.toLowerCase().replace(/\s+/g, '');
   if (/8k|4320/.test(text)) return 4320;
   if (/4k|uhd|2160/.test(text)) return 2160;
   if (/2k|qhd|1440/.test(text)) return 1440;
