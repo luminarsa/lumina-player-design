@@ -387,3 +387,34 @@ input[type=range]{accent-color:var(--accent)}
 @media(min-width:761px){
   .paused-menu-rail{height:auto;align-self:stretch;min-height:0}
 }
+
+
+/* Let the focused Ferris-wheel item breathe beyond its visual rail. */
+.paused-floating-wheel{
+  overflow:visible;
+  position:relative;
+  isolation:isolate;
+}
+.paused-floating-wheel .vertical-wheel{
+  position:relative;
+  overflow-x:hidden;
+  padding-block:clamp(34px,4.8vh,58px);
+  scroll-padding-block:clamp(34px,4.8vh,58px);
+}
+.paused-floating-wheel .wheel-option,
+.paused-floating-wheel .episode-wheel-card{
+  position:relative;
+  z-index:1;
+  transform-origin:center center;
+}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"],
+.paused-floating-wheel .episode-wheel-card[data-wheel-focused="true"]{
+  z-index:20;
+}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"]{
+  overflow:visible;
+}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"] > span{
+  min-width:0;
+  overflow:visible;
+}
