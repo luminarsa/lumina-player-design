@@ -146,7 +146,7 @@ export default function PausedExperience(p: Props) {
           {qualityOptions.map((o, index) => <button key={o.value} data-wheel-index={index + 1} data-wheel-focused={wheelFocus === index + 1} style={wheelTransform(index + 1)} onFocus={e => { setWheelFocus(index + 1); }} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span style={counterRotate(index + 1)}><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
           {!qualityOptions.length && <div className="wheel-empty">No quality options reported.</div>}
         </div> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options" onScroll={handleWheelScroll}>
-          {audioLanguages.map(code => <button key={code} data-wheel-index={audioLanguages.indexOf(code)} data-wheel-focused={wheelFocus === audioLanguages.indexOf(code)} style={wheelTransform(audioLanguages.indexOf(code))} onFocus={e => { setWheelFocus(audioLanguages.indexOf(code)); }} className={activeLanguage === code || langName(code).toLowerCase() === activeLanguage.toLowerCase() ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span style={counterRotate(audioLanguages.indexOf(code))}><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(activeLanguage === code || langName(code).toLowerCase() === activeLanguage.toLowerCase()) && <Check size={18}/>}</button>)}
+          {audioLanguages.map(code => <button key={code} data-wheel-index={audioLanguages.indexOf(code)} data-wheel-focused={wheelFocus === audioLanguages.indexOf(code)} style={wheelTransform(audioLanguages.indexOf(code))} onFocus={e => { setWheelFocus(audioLanguages.indexOf(code)); }} className={normalizeLanguage(activeLanguage) === normalizeLanguage(code) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span style={counterRotate(audioLanguages.indexOf(code))}><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(activeLanguage === code || langName(code).toLowerCase() === activeLanguage.toLowerCase()) && <Check size={18}/>}</button>)}
           {p.subtitles.map((s, i) => <button key={s.id} data-wheel-index={audioLanguages.length + i} data-wheel-focused={wheelFocus === audioLanguages.length + i} style={wheelTransform(audioLanguages.length + i)} onFocus={e => { setWheelFocus(audioLanguages.length + i); }} className="wheel-option" onClick={() => p.onSubtitle(i)}><span style={counterRotate(audioLanguages.length + i)}><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
           <button data-wheel-index={audioLanguages.length + p.subtitles.length} data-wheel-focused={wheelFocus === audioLanguages.length + p.subtitles.length} style={wheelTransform(audioLanguages.length + p.subtitles.length)} onFocus={e => { setWheelFocus(audioLanguages.length + p.subtitles.length); }} className="wheel-option" onClick={() => p.onSubtitle(-1)}><span style={counterRotate(audioLanguages.length + p.subtitles.length)}><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
           {!audioLanguages.length && !p.subtitles.length && <div className="wheel-empty">No additional languages available.</div>}
@@ -169,12 +169,14 @@ function normalizeLanguage(value: string) {
   return v.split('-')[0];
 }
 function normalizeQuality(value: string) {
-  const v = value.toLowerCase().replace(/\\s+/g, '');
+  const v = value.toLowerCase().replace(/\s+/g, '');
   if (/auto/.test(v)) return 'auto';
   if (/8k|4320/.test(v)) return '4320';
   if (/4k|uhd|2160/.test(v)) return '2160';
   if (/2k|1440/.test(v)) return '1440';
-  const match = v.match(/(\\d{3,4})p?/);
+  const dimensions = v.match(/\d{3,4}x(\d{3,4})/);
+  if (dimensions) return dimensions[1];
+  const match = v.match(/(\d{3,4})p?/);
   return match ? match[1] : v;
 }
 function qualityRank(label: string) {
