@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Film, Tv, X, Volume2, Captions } from 'lucide-react';
+import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
 import type { StreamSource, SubtitleTrack } from './types';
 
 type Episode = { id: number; episode_number: number; name: string; overview: string; still_path: string | null; season_number: number };
