@@ -1,0 +1,99 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
+import type { StreamSource, SubtitleTrack } from './types';
+
+type Episode = { id: number; episode_number: number; name: string; overview: string; still_path: string | null; season_number: number };
+type Panel = 'details' | 'episodes' | 'settings';
+type Props = {
+  type: 'movie' | 'tv'; title: string; platform: string; year: string; genre: string;
+  rating: string; seasons?: number; totalEpisodes?: number; overview: string; cast: string[];
+  poster?: string; tmdbId: string; season: number; episode: number; tmdbToken: string;
+  sources: StreamSource[]; subtitles: SubtitleTrack[]; activeSource: number;
+  quality: string; hlsLevels: { height: number; index: number }[]; watchlistAvailable: boolean;
+  watchlistState: 'idle' | 'adding' | 'added' | 'error'; onWatchlist: () => void;
+  onResume: () => void; onQuality: (value: string) => void; onLanguage: (code: string) => void;
+  onSubtitle: (index: number) => void; onEpisode: (episode: Episode) => void;
+};
+const IMAGE = 'https://image.tmdb.org/t/p/w500';
+export default function PausedExperience(p: Props) {
+  const [panel, setPanel] = useState<Panel>('details');
+  const [tab, setTab] = useState<'quality' | 'language'>('quality');
+  const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [season, setSeason] = useState(p.season);
+  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))], [p.sources]);
+  const qualityOptions = useMemo(() => {
+    const seen = new Set<string>();
+    return [
+      ...p.sources.map(s => ({ value: 'source:' + s.id, label: s.quality && s.quality !== 'Auto' ? s.quality : 'Quality unknown', detail: s.title })),
+      ...p.hlsLevels.map(l => ({ value: 'hls:' + l.index, label: l.height + 'p', detail: 'Current source' }))
+    ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; });
+  }, [p.sources, p.hlsLevels]);
+  useEffect(() => {
+    if (panel !== 'episodes' || p.type !== 'tv' || !p.tmdbToken || !p.tmdbId) return;
+    const controller = new AbortController();
+    setLoadingEpisodes(true);
+    fetch(`https://api.themoviedb.org/3/tv/${p.tmdbId}/season/${season}?language=en-US`, {
+      headers: { Authorization: 'Bearer ' + p.tmdbToken, accept: 'application/json' }, signal: controller.signal
+    }).then(r => r.ok ? r.json() : Promise.reject()).then(d => setEpisodes((d.episodes || []).filter((e: Episode) => e.episode_number > 0)))
+      .catch(() => { if (!controller.signal.aborted) setEpisodes([]); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingEpisodes(false); });
+    return () => controller.abort();
+  }, [panel, season, p.tmdbId, p.tmdbToken, p.type]);
+  const closePanel = () => setPanel('details');
+  const langName = (code: string) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } };
+  return <section className="paused-experience" aria-label="Paused playback">
+    <div className="paused-details">
+      <div className="paused-platform">{p.platform}</div>
+      <div className="paused-word">PAUSED</div>
+      <h2>{p.title}</h2>
+      {p.type === 'tv' && <div className="paused-current-episode">S{p.season} · E{p.episode}</div>}
+      <div className="paused-meta">
+        {[p.year, p.genre, p.type === 'tv' && p.seasons ? p.seasons + (p.seasons === 1 ? ' Season' : ' Seasons') : '', p.type === 'tv' && p.totalEpisodes ? p.totalEpisodes + ' Episodes' : '', p.rating].filter(Boolean).join('  ·  ')}
+      </div>
+      <p className="paused-storyline">{p.overview || 'No synopsis is available.'}</p>
+      {!!p.cast.length && <div className="paused-cast"><span>STARRING</span>{p.cast.slice(0, 3).join('  ·  ')}</div>}
+      <div className="paused-actions">
+        <button className="paused-primary" onClick={p.onResume}><Play size={18} fill="currentColor"/> Continue Watching{p.type === 'tv' ? ` (Episode ${p.episode})` : ''}</button>
+        <button onClick={() => { setTab('quality'); setPanel('settings'); }}><Languages size={18}/> Language &amp; Quality</button>
+        {p.type === 'movie'
+          ? p.watchlistAvailable && <button onClick={p.onWatchlist} disabled={p.watchlistState === 'adding'}><BookmarkPlus size={18}/>{p.watchlistState === 'adding' ? 'Adding…' : p.watchlistState === 'added' ? 'Added to Watchlist' : p.watchlistState === 'error' ? 'Retry Watchlist' : 'Add to Watchlist'}</button>
+          : <button onClick={() => setPanel('episodes')}><ListVideo size={18}/> Episodes &amp; More</button>}
+      </div>
+    </div>
+    {panel !== 'details' && <div className="paused-subpanel">
+      <div className="paused-subpanel-header">
+        <button className="paused-back" onClick={closePanel} aria-label="Back to details"><ChevronLeft size={20}/><span>Back</span></button>
+        <button className="paused-close" onClick={closePanel} aria-label="Close panel"><X size={19}/></button>
+      </div>
+      {panel === 'episodes' ? <>
+        <div className="paused-panel-title"><Tv size={19}/> Episodes &amp; More</div>
+        <label className="season-select">Season <select value={season} onChange={e => setSeason(Number(e.target.value))}>{Array.from({ length: Math.max(1, p.seasons || 1) }, (_, i) => i + 1).map(n => <option key={n} value={n}>Season {n}</option>)}</select></label>
+        <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes">
+          {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map(e => <button className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id} onClick={() => p.onEpisode(e)}>
+            <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
+            <span className="episode-wheel-copy"><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
+            {e.episode_number === p.episode && season === p.season && <Check size={18}/>}
+          </button>)}
+          {!loadingEpisodes && !episodes.length && <div className="wheel-empty">Episode information is unavailable.</div>}
+        </div>
+      </> : <>
+        <div className="paused-panel-title"><Languages size={19}/> Language &amp; Quality</div>
+        <div className="paused-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'quality'} className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>Quality</button>
+          <button role="tab" aria-selected={tab === 'language'} className={tab === 'language' ? 'active' : ''} onClick={() => setTab('language')}>Language</button>
+        </div>
+        {tab === 'quality' ? <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options">
+          <button className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
+          {qualityOptions.map(o => <button key={o.value} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
+          {!qualityOptions.length && <div className="wheel-empty">No quality options reported.</div>}
+        </div> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options">
+          {audioLanguages.map(code => <button key={code} className={(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) && <Check size={18}/>}</button>)}
+          {p.subtitles.map((s, i) => <button key={s.id} className="wheel-option" onClick={() => p.onSubtitle(i)}><span><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
+          <button className="wheel-option" onClick={() => p.onSubtitle(-1)}><span><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
+          {!audioLanguages.length && !p.subtitles.length && <div className="wheel-empty">No additional languages available.</div>}
+        </div>}
+      </>}
+    </div>}
+  </section>;
+}
