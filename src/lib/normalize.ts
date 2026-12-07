@@ -18,6 +18,33 @@ function languageCode(value: unknown): string {
   return aliases[raw] || raw.split('-')[0] || 'und';
 }
 
+function qualityLabel(variant: any, resolver: any): string {
+  const metadata = variant?.metadata || {};
+  const video = variant?.video || metadata?.video || {};
+  const candidates = [
+    variant?.quality, variant?.resolution, variant?.height, variant?.video_quality,
+    variant?.quality_label, variant?.resolution_label,
+    video?.quality, video?.resolution, video?.height,
+    metadata?.quality, metadata?.resolution, metadata?.height, metadata?.video_quality,
+    metadata?.quality_label, metadata?.resolution_label,
+    resolver?.quality, resolver?.resolution
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && candidate > 0) {
+      return candidate >= 1000 ? candidate + 'p' : String(candidate);
+    }
+    if (typeof candidate === 'string' && candidate.trim() && candidate.toLowerCase() !== 'auto') {
+      return candidate.trim();
+    }
+  }
+
+  // Some resolvers omit the quality field but include it in the variant URL/name.
+  const hints = [variant?.url, variant?.name, variant?.title, variant?.filename, resolver?.label]
+    .filter((value): value is string => typeof value === 'string').join(' ');
+  const match = hints.match(/(?:4320|2160|1440|1080|720|576|540|480|360)\s*p?|\b(?:8k|4k|uhd|qhd|fhd)\b/i);
+  return match?.[0] || 'Auto';
+}
+
 function normalizeSubtitle(track: any, index: number, base: string): SubtitleTrack | null {
   const details = track?.url_details || {};
   const url = str(details.proxy_url || track?.url || track?.link || track?.file);
@@ -81,7 +108,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         language,
         languageCode: languageCode(variant.language_code || language),
         availableLanguages: languages,
-        quality: str(variant.quality || variant.resolution || variant.height || variant.video_quality, 'Auto'),
+        quality: qualityLabel(variant, resolver),
         mimeType: str(variant.type || resolver.format),
         headers: variant.metadata?.headers
       });
