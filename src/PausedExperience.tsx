@@ -77,7 +77,7 @@ export default function PausedExperience(p: Props) {
   useEffect(() => { if (panel === 'episodes') setWheelFocus(Math.max(0, episodes.findIndex(e => e.episode_number === p.episode && season === p.season))); else if (panel === 'settings') setWheelFocus(tab === 'quality' ? currentQualityIndex : currentLanguageIndex); setFocusPortal(null); }, [panel, tab, season, episodes, currentQualityIndex, currentLanguageIndex]);
   useEffect(() => { if (panel === 'details') return; const timer = window.setTimeout(() => { const wheel = document.querySelector<HTMLElement>('.paused-floating-wheel .vertical-wheel'); const item = wheel?.querySelector<HTMLElement>('[data-wheel-index="' + wheelFocus + '"]'); if (item) { item.scrollIntoView({ block: 'center', behavior: 'auto' }); syncFocusPortal(item); } }, 0); return () => window.clearTimeout(timer); }, [panel, tab, wheelFocus, episodes]);
   const closePanel = () => { setFocusPortal(null); setPanel('details'); };
-  const langName = (code: string) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } };
+  function langName(code: string) { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } }
   return <section className="paused-experience" aria-label="Paused playback">
     <div className="paused-details">
       <div className="paused-platform">{p.platform}</div>
