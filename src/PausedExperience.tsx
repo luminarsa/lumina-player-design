@@ -49,7 +49,7 @@ export default function PausedExperience(p: Props) {
     return [
       ...p.sources.map(s => ({ value: 'source:' + s.id, label: s.quality && s.quality !== 'Auto' ? s.quality : s.advertisedQuality || 'Quality unknown', detail: s.title + (s.sourceType ? ' · ' + s.sourceType.toUpperCase() : '') })),
       ...p.hlsLevels.map(l => ({ value: 'hls:' + l.index, label: l.height + 'p', detail: 'Current source' }))
-    ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; }).sort((a, b) => qualityRank(b.label) - qualityRank(a.label));
+    ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; }).sort((a, b) => qualityRank(a.label) - qualityRank(b.label));
   }, [p.sources, p.hlsLevels]);
   useEffect(() => {
     if (panel !== 'episodes' || p.type !== 'tv' || !p.tmdbToken || !p.tmdbId) return;
@@ -180,10 +180,10 @@ function normalizeQuality(value: string) {
   return match ? match[1] : v;
 }
 function qualityRank(label: string) {
-  const text = label.toLowerCase();
-  if (text.includes('8k') || text.includes('4320p')) return 4320;
-  if (text.includes('4k') || text.includes('2160p') || text.includes('uhd')) return 2160;
-  if (text.includes('1440p') || text.includes('2k')) return 1440;
-  const match = text.match(/(\d{3,4})\s*p/);
+  const text = label.toLowerCase().replace(/\\s+/g, '');
+  if (/8k|4320/.test(text)) return 4320;
+  if (/4k|uhd|2160/.test(text)) return 2160;
+  if (/2k|qhd|1440/.test(text)) return 1440;
+  const match = text.match(/(1080|720|576|540|480|360)(?:p)?/);
   return match ? Number(match[1]) : -1;
 }
