@@ -65,10 +65,10 @@ export default function PausedExperience(p: Props) {
   const activeSource = p.sources[p.activeSource];
   const activeLanguage = activeSource?.languageCode || normalizeLanguage(activeSource?.language || '') || '';
   const currentQualityIndex = useMemo(() => {
-    if (p.quality?.toLowerCase() === 'auto') return 0;
-    const candidates = [p.quality, p.playbackResolution, activeSource?.quality, activeSource?.advertisedQuality].filter(Boolean) as string[];
+    const candidates = [p.playbackResolution, p.quality, activeSource?.quality, activeSource?.advertisedQuality].filter(Boolean) as string[];
     let found = qualityOptions.findIndex(o => candidates.some(v => o.value === v || normalizeQuality(o.label) === normalizeQuality(v)));
     if (found < 0 && activeSource) found = qualityOptions.findIndex(o => o.value === 'source:' + activeSource.id);
+    if (found < 0 && p.quality?.toLowerCase() === 'auto') return 0;
     return found < 0 ? 0 : found + 1;
   }, [p.quality, p.playbackResolution, activeSource, qualityOptions]);
   const currentLanguageIndex = useMemo(() => {
