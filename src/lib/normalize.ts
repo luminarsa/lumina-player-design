@@ -100,7 +100,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       const orderedUrls = urlKind === 'direct'
         ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
         : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
-      const selected = orderedUrls.map(value => str(value).trim()).find(value => /^https?:\/\//i.test(value));
+      const selected = orderedUrls.map((value: unknown) => str(value).trim()).find((value: string) => /^https?:\/\//i.test(value));
       const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
       if (!/^https?:\/\//i.test(url)) continue;
       const fallbackUrl = orderedUrls.map(value => str(value).trim())
@@ -122,7 +122,8 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       if (Array.isArray(variant.available_subtitles)) subtitleRows.push(...variant.available_subtitles);
       else if (Array.isArray(variant.subtitles)) subtitleRows.push(...variant.subtitles);
 
-      const sourceType = str(variant.type || variant.format || resolver.format || details.format, 'unknown').toLowerCase();
+      const declaredType = str(variant.type || variant.format || resolver.format || details.format, 'unknown').toLowerCase();
+      const sourceType = declaredType === 'file' && /\.mp4(?:[?#]|$)/i.test(url) ? 'mp4' : declaredType;
       const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver.metadata?.request_headers;
       streams.push({
         id: str(resolver.id, str(resolver.resolve_engine, 'resolver')) + '-' + index + '-' + streams.length,
