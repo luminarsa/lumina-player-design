@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type UIEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
 import type { StreamSource, SubtitleTrack } from './types';
@@ -23,14 +23,15 @@ export default function PausedExperience(p: Props) {
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [season, setSeason] = useState(p.season);
   const [wheelFocus, setWheelFocus] = useState(0);
-  const [focusPortal, setFocusPortal] = useState<{ html: string; top: number; left: number; width: number; height: number } | null>(null);
+  const portalHostRef = useRef<HTMLDivElement>(null);
+  const [focusPortal, setFocusPortal] = useState<{ node: HTMLElement; top: number; left: number; width: number; height: number } | null>(null);
   const syncFocusPortal = (item: HTMLElement | null) => {
     if (!item) { setFocusPortal(null); return; }
     const r = item.getBoundingClientRect();
     const clone = item.cloneNode(true) as HTMLElement;
     clone.removeAttribute('data-wheel-index'); clone.removeAttribute('data-wheel-focused');
     clone.style.transform = 'none'; clone.style.opacity = '1'; clone.style.filter = 'none'; clone.style.width = '100%'; clone.style.height = '100%'; clone.style.maxHeight = 'none'; clone.style.zIndex = '1';
-    setFocusPortal({ html: clone.outerHTML, top: r.top, left: r.left, width: r.width, height: r.height });
+    setFocusPortal({ node: clone, top: r.top, left: r.left, width: r.width, height: r.height });
   };
   const wheelTransform = (index: number): CSSProperties => {
     const offset = index - wheelFocus;
@@ -76,6 +77,7 @@ export default function PausedExperience(p: Props) {
   const currentLanguageIndex = Math.max(0, audioLanguages.findIndex(code => code === activeLanguage));
   useEffect(() => { if (panel === 'episodes') setWheelFocus(Math.max(0, episodes.findIndex(e => e.episode_number === p.episode && season === p.season))); else if (panel === 'settings') setWheelFocus(tab === 'quality' ? currentQualityIndex : currentLanguageIndex); setFocusPortal(null); }, [panel, tab, season, episodes, currentQualityIndex, currentLanguageIndex]);
   useEffect(() => { if (panel === 'details') return; const timer = window.setTimeout(() => { const wheel = document.querySelector<HTMLElement>('.paused-floating-wheel .vertical-wheel'); const item = wheel?.querySelector<HTMLElement>('[data-wheel-index="' + wheelFocus + '"]'); if (item) { item.scrollIntoView({ block: 'center', behavior: 'auto' }); syncFocusPortal(item); } }, 0); return () => window.clearTimeout(timer); }, [panel, tab, wheelFocus, episodes]);
+  useEffect(() => { if (portalHostRef.current && focusPortal?.node) portalHostRef.current.replaceChildren(focusPortal.node); }, [focusPortal]);
   const closePanel = () => { setFocusPortal(null); setPanel('details'); };
   function langName(code: string) { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } }
   return <section className="paused-experience" aria-label="Paused playback">
@@ -137,7 +139,7 @@ export default function PausedExperience(p: Props) {
         </div>}
       </div>
     </div>}
-  {focusPortal && createPortal(<div className="wheel-focus-portal" style={{ top: focusPortal.top, left: focusPortal.left, width: focusPortal.width, height: focusPortal.height }} dangerouslySetInnerHTML={{ __html: focusPortal.html }} />, document.body)}
+  {focusPortal && createPortal(<div ref={portalHostRef} className="wheel-focus-portal" style={{ top: focusPortal.top, left: focusPortal.left, width: focusPortal.width, height: focusPortal.height }} />, document.body)}
   </section>;
 }
 function isEnglish(value: string) { return value.toLowerCase() === 'en' || value.toLowerCase().startsWith('en-') || value.toLowerCase() === 'english'; }
