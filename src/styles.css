@@ -98,3 +98,6 @@ input[type=range]{accent-color:var(--accent)}
 @media(prefers-reduced-motion:reduce){.paused-overlay,.paused-overlay.is-leaving,.paused-subpanel{animation:none}}
 
 .paused-quality-status{font-size:11px;color:#bdbdbd;margin:-3px 0 10px;padding:8px 10px;border:1px solid #ffffff18;border-radius:6px;background:#ffffff08}
+.control-dock{z-index:7}
+.episode-wheel-card{min-height:clamp(112px,14vh,150px)}
+.episode-wheel-card img{height:clamp(78px,10vh,110px)}
