@@ -1,5 +1,6 @@
 import type { AggregatorResponse } from './api';
 import type { StreamSource, SubtitleTrack } from '../types';
+import { normalizeQualityLabel, qualityRank } from './quality';
 
 const str = (value: unknown, fallback = '') =>
   typeof value === 'string' || typeof value === 'number' ? String(value) : fallback;
@@ -23,20 +24,20 @@ function qualityLabel(variant: any, resolver: any): string {
   const video = variant?.video || metadata?.video || {};
   const details = variant?.url_details || {};
   const candidates = [
-    variant?.quality, variant?.resolution, variant?.height, variant?.video_quality,
-    variant?.quality_label, variant?.resolution_label,
-    video?.quality, video?.resolution, video?.height,
-    metadata?.quality, metadata?.resolution, metadata?.height, metadata?.video_quality,
-    metadata?.quality_label, metadata?.resolution_label,
+    variant?.quality, variant?.resolution, variant?.height, variant?.video_height,
+    variant?.video_quality, variant?.quality_label, variant?.resolution_label,
+    variant?.width && variant?.height ? `${variant.width}x${variant.height}` : undefined,
+    video?.quality, video?.resolution, video?.height, video?.video_height,
+    video?.width && video?.height ? `${video.width}x${video.height}` : undefined,
+    metadata?.quality, metadata?.resolution, metadata?.height, metadata?.video_height,
+    metadata?.video_quality, metadata?.quality_label, metadata?.resolution_label,
+    metadata?.width && metadata?.height ? `${metadata.width}x${metadata.height}` : undefined,
+    details?.quality, details?.resolution, details?.height,
     resolver?.quality, resolver?.resolution
   ];
   for (const candidate of candidates) {
-    if (typeof candidate === 'number' && candidate > 0) {
-      return candidate >= 1000 ? candidate + 'p' : String(candidate);
-    }
-    if (typeof candidate === 'string' && candidate.trim() && candidate.toLowerCase() !== 'auto') {
-      return candidate.trim();
-    }
+    const normalized = normalizeQualityLabel(candidate);
+    if (normalized) return normalized;
   }
 
   const hints = [
@@ -44,8 +45,8 @@ function qualityLabel(variant: any, resolver: any): string {
     variant?.name, variant?.title, variant?.filename,
     resolver?.label, resolver?.engine_tag
   ].filter((value): value is string => typeof value === 'string').join(' ');
-  const match = hints.match(/(?:4320|2160|1440|1080|720|576|540|480|360)\s*p?|\b(?:8k|4k|uhd|qhd|fhd)\b/i);
-  return match?.[0] || 'Unknown';
+  const rank = qualityRank(hints);
+  return rank ? rank + 'p' : 'Unknown';
 }
 
 function candidateUrl(candidate: any): string {
