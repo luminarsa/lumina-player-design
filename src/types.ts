@@ -4,11 +4,16 @@ export interface StreamSource {
   id: string;
   url: string;
   fallbackUrl?: string;
+  candidateUrls?: string[];
   title: string;
   language: string;
   languageCode?: string;
   availableLanguages?: string[];
   quality: string;
+  advertisedQuality?: string;
+  sourceType?: string;
+  urlKind?: string;
+  resolverId?: string;
   mimeType?: string;
   headers?: Record<string, string>;
 }
