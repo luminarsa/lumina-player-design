@@ -9,7 +9,7 @@ type Props = {
   rating: string; seasons?: number; totalEpisodes?: number; overview: string; cast: string[];
   poster?: string; tmdbId: string; season: number; episode: number; tmdbToken: string;
   sources: StreamSource[]; subtitles: SubtitleTrack[]; activeSource: number;
-  quality: string; hlsLevels: { height: number; index: number }[]; watchlistAvailable: boolean;
+  quality: string; playbackResolution: string; hlsLevels: { height: number; index: number }[]; watchlistAvailable: boolean;
   watchlistState: 'idle' | 'adding' | 'added' | 'error'; onWatchlist: () => void;
   onResume: () => void; onQuality: (value: string) => void; onLanguage: (code: string) => void;
   onSubtitle: (index: number) => void; onEpisode: (episode: Episode) => void;
@@ -25,7 +25,7 @@ export default function PausedExperience(p: Props) {
   const qualityOptions = useMemo(() => {
     const seen = new Set<string>();
     return [
-      ...p.sources.map(s => ({ value: 'source:' + s.id, label: s.quality && s.quality !== 'Auto' ? s.quality : 'Quality unknown', detail: s.title })),
+      ...p.sources.map(s => ({ value: 'source:' + s.id, label: s.quality && s.quality !== 'Auto' ? s.quality : s.advertisedQuality || 'Quality unknown', detail: s.title + (s.sourceType ? ' · ' + s.sourceType.toUpperCase() : '') })),
       ...p.hlsLevels.map(l => ({ value: 'hls:' + l.index, label: l.height + 'p', detail: 'Current source' }))
     ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; });
   }, [p.sources, p.hlsLevels]);
@@ -83,11 +83,11 @@ export default function PausedExperience(p: Props) {
           <button role="tab" aria-selected={tab === 'quality'} className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>Quality</button>
           <button role="tab" aria-selected={tab === 'language'} className={tab === 'language' ? 'active' : ''} onClick={() => setTab('language')}>Language</button>
         </div>
-        {tab === 'quality' ? <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options">
+        {tab === 'quality' ? <><div className="paused-quality-status">Current playback: {p.playbackResolution || p.sources[p.activeSource]?.quality || 'Detecting resolution…'}</div><div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options">
           <button className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
           {qualityOptions.map(o => <button key={o.value} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
           {!qualityOptions.length && <div className="wheel-empty">No quality options reported.</div>}
-        </div> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options">
+        </div></> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options">
           {audioLanguages.map(code => <button key={code} className={(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) && <Check size={18}/>}</button>)}
           {p.subtitles.map((s, i) => <button key={s.id} className="wheel-option" onClick={() => p.onSubtitle(i)}><span><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
           <button className="wheel-option" onClick={() => p.onSubtitle(-1)}><span><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
