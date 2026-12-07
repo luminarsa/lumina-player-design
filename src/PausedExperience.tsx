@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type CSSProperties, type UIEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, Tv, X, Volume2, Captions } from 'lucide-react';
 import type { StreamSource, SubtitleTrack } from './types';
 
@@ -22,6 +23,16 @@ export default function PausedExperience(p: Props) {
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [season, setSeason] = useState(p.season);
   const [wheelFocus, setWheelFocus] = useState(0);
+  const portalHostRef = useRef<HTMLDivElement>(null);
+  const [focusPortal, setFocusPortal] = useState<{ node: HTMLElement; top: number; left: number; width: number; height: number } | null>(null);
+  const syncFocusPortal = (item: HTMLElement | null) => {
+    if (!item) { setFocusPortal(null); return; }
+    const r = item.getBoundingClientRect();
+    const clone = item.cloneNode(true) as HTMLElement;
+    clone.removeAttribute('data-wheel-index'); clone.removeAttribute('data-wheel-focused');
+    clone.style.transform = 'none'; clone.style.opacity = '1'; clone.style.filter = 'none'; clone.style.width = '100%'; clone.style.height = '100%'; clone.style.maxHeight = 'none'; clone.style.zIndex = '1';
+    setFocusPortal({ node: clone, top: r.top, left: r.left, width: r.width, height: r.height });
+  };
   const wheelTransform = (index: number): CSSProperties => {
     const offset = index - wheelFocus;
     const distance = Math.min(Math.abs(offset), 4);
@@ -39,15 +50,15 @@ export default function PausedExperience(p: Props) {
     if (!items.length) return;
     const nearest = items.reduce((best, item) => Math.abs(item.getBoundingClientRect().top + item.offsetHeight / 2 - center) < Math.abs(best.getBoundingClientRect().top + best.offsetHeight / 2 - center) ? item : best);
     const index = Number(nearest.dataset.wheelIndex);
-    if (Number.isFinite(index)) setWheelFocus(index);
+    if (Number.isFinite(index)) { setWheelFocus(index); syncFocusPortal(nearest); }
   };
-  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))], [p.sources]);
+  const audioLanguages = useMemo(() => [...new Set(p.sources.flatMap(s => s.availableLanguages?.length ? s.availableLanguages : [s.languageCode || 'und']).filter(x => x !== 'und'))].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)), [p.sources]);
   const qualityOptions = useMemo(() => {
     const seen = new Set<string>();
     return [
       ...p.sources.map(s => ({ value: 'source:' + s.id, label: s.quality && s.quality !== 'Auto' ? s.quality : s.advertisedQuality || 'Quality unknown', detail: s.title + (s.sourceType ? ' · ' + s.sourceType.toUpperCase() : '') })),
       ...p.hlsLevels.map(l => ({ value: 'hls:' + l.index, label: l.height + 'p', detail: 'Current source' }))
-    ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; });
+    ].filter(x => { if (seen.has(x.value)) return false; seen.add(x.value); return true; }).sort((a, b) => qualityRank(b.label) - qualityRank(a.label));
   }, [p.sources, p.hlsLevels]);
   useEffect(() => {
     if (panel !== 'episodes' || p.type !== 'tv' || !p.tmdbToken || !p.tmdbId) return;
@@ -60,8 +71,15 @@ export default function PausedExperience(p: Props) {
       .finally(() => { if (!controller.signal.aborted) setLoadingEpisodes(false); });
     return () => controller.abort();
   }, [panel, season, p.tmdbId, p.tmdbToken, p.type]);
-  const closePanel = () => setPanel('details');
-  const langName = (code: string) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } };
+  const activeSource = p.sources[p.activeSource];
+  const activeLanguage = activeSource?.languageCode || audioLanguages.find(code => code === activeSource?.language || langName(code).toLowerCase() === (activeSource?.language || '').toLowerCase()) || activeSource?.language || '';
+  const currentQualityIndex = p.quality === 'Auto' ? 0 : Math.max(0, qualityOptions.findIndex(o => o.value === p.quality || o.value === 'source:' + p.sources[p.activeSource]?.id) + 1);
+  const currentLanguageIndex = Math.max(0, audioLanguages.findIndex(code => code === activeLanguage));
+  useEffect(() => { if (panel === 'episodes') setWheelFocus(Math.max(0, episodes.findIndex(e => e.episode_number === p.episode && season === p.season))); else if (panel === 'settings') setWheelFocus(tab === 'quality' ? currentQualityIndex : currentLanguageIndex); setFocusPortal(null); }, [panel, tab, season, episodes, currentQualityIndex, currentLanguageIndex]);
+  useEffect(() => { if (panel === 'details') return; const timer = window.setTimeout(() => { const wheel = document.querySelector<HTMLElement>('.paused-floating-wheel .vertical-wheel'); const item = wheel?.querySelector<HTMLElement>('[data-wheel-index="' + wheelFocus + '"]'); if (item) { item.scrollIntoView({ block: 'center', behavior: 'auto' }); const target = item.matches('button') ? item : item.querySelector<HTMLElement>('button') || item; target.focus({ preventScroll: true }); syncFocusPortal(item); } }, 0); return () => window.clearTimeout(timer); }, [panel, tab, wheelFocus, episodes]);
+  useEffect(() => { if (portalHostRef.current && focusPortal?.node) portalHostRef.current.replaceChildren(focusPortal.node); }, [focusPortal]);
+  const closePanel = () => { setFocusPortal(null); setPanel('details'); };
+  function langName(code: string) { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); } }
   return <section className="paused-experience" aria-label="Paused playback">
     <div className="paused-details">
       <div className="paused-platform">{p.platform}</div>
@@ -102,7 +120,7 @@ export default function PausedExperience(p: Props) {
       <div className="paused-floating-wheel">
         {panel === 'episodes' ? <div className="vertical-wheel episode-wheel" tabIndex={0} aria-label="Episodes" onScroll={handleWheelScroll}>
           {loadingEpisodes ? <div className="wheel-empty">Loading episodes…</div> : episodes.map((e, index) => <article data-wheel-index={index} data-wheel-focused={wheelFocus === index} style={wheelTransform(index)} className={'episode-wheel-card' + (e.episode_number === p.episode && season === p.season ? ' current' : '')} key={e.id}>
-            <button className="episode-image-target" style={counterRotate(index)} onFocus={() => setWheelFocus(index)} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
+            <button className="episode-image-target" style={counterRotate(index)} onFocus={e => { setWheelFocus(index); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} aria-label={'Play episode ' + e.episode_number + ': ' + e.name} onClick={() => p.onEpisode(e)}>
               <img src={e.still_path ? IMAGE + e.still_path : p.poster || ''} alt=""/>
             </button>
             <span className="episode-wheel-copy" style={counterRotate(index)}><strong>{e.episode_number}. {e.name}</strong><small>{e.overview || 'No episode description available.'}</small></span>
@@ -110,16 +128,26 @@ export default function PausedExperience(p: Props) {
           </article>)}
           {!loadingEpisodes && !episodes.length && <div className="wheel-empty">Episode information is unavailable.</div>}
         </div> : tab === 'quality' ? <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Quality options" onScroll={handleWheelScroll}>
-          <button data-wheel-index={0} data-wheel-focused={wheelFocus === 0} style={wheelTransform(0)} onFocus={() => setWheelFocus(0)} className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span style={counterRotate(0)}><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
-          {qualityOptions.map((o, index) => <button key={o.value} data-wheel-index={index + 1} data-wheel-focused={wheelFocus === index + 1} style={wheelTransform(index + 1)} onFocus={() => setWheelFocus(index + 1)} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span style={counterRotate(index + 1)}><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
+          <button data-wheel-index={0} data-wheel-focused={wheelFocus === 0} style={wheelTransform(0)} onFocus={e => { setWheelFocus(0); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} className={p.quality === 'Auto' ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality('Auto')}><span style={counterRotate(0)}><strong>Auto</strong><small>Highest available quality</small></span>{p.quality === 'Auto' && <Check size={18}/>}</button>
+          {qualityOptions.map((o, index) => <button key={o.value} data-wheel-index={index + 1} data-wheel-focused={wheelFocus === index + 1} style={wheelTransform(index + 1)} onFocus={e => { setWheelFocus(index + 1); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} className={p.quality === o.value ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onQuality(o.value)}><span style={counterRotate(index + 1)}><strong>{o.label}</strong><small>{o.detail}</small></span>{p.quality === o.value && <Check size={18}/>}</button>)}
           {!qualityOptions.length && <div className="wheel-empty">No quality options reported.</div>}
         </div> : <div className="vertical-wheel setting-wheel" tabIndex={0} aria-label="Language options" onScroll={handleWheelScroll}>
-          {audioLanguages.map(code => <button key={code} data-wheel-index={audioLanguages.indexOf(code)} data-wheel-focused={wheelFocus === audioLanguages.indexOf(code)} style={wheelTransform(audioLanguages.indexOf(code))} onFocus={() => setWheelFocus(audioLanguages.indexOf(code))} className={(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span style={counterRotate(audioLanguages.indexOf(code))}><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(p.sources[p.activeSource]?.languageCode === code || p.sources[p.activeSource]?.availableLanguages?.includes(code)) && <Check size={18}/>}</button>)}
-          {p.subtitles.map((s, i) => <button key={s.id} data-wheel-index={audioLanguages.length + i} data-wheel-focused={wheelFocus === audioLanguages.length + i} style={wheelTransform(audioLanguages.length + i)} onFocus={() => setWheelFocus(audioLanguages.length + i)} className="wheel-option" onClick={() => p.onSubtitle(i)}><span style={counterRotate(audioLanguages.length + i)}><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
-          <button data-wheel-index={audioLanguages.length + p.subtitles.length} data-wheel-focused={wheelFocus === audioLanguages.length + p.subtitles.length} style={wheelTransform(audioLanguages.length + p.subtitles.length)} onFocus={() => setWheelFocus(audioLanguages.length + p.subtitles.length)} className="wheel-option" onClick={() => p.onSubtitle(-1)}><span style={counterRotate(audioLanguages.length + p.subtitles.length)}><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
+          {audioLanguages.map(code => <button key={code} data-wheel-index={audioLanguages.indexOf(code)} data-wheel-focused={wheelFocus === audioLanguages.indexOf(code)} style={wheelTransform(audioLanguages.indexOf(code))} onFocus={e => { setWheelFocus(audioLanguages.indexOf(code)); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} className={activeLanguage === code || langName(code).toLowerCase() === activeLanguage.toLowerCase() ? 'wheel-option selected' : 'wheel-option'} onClick={() => p.onLanguage(code)}><span style={counterRotate(audioLanguages.indexOf(code))}><strong><Volume2 size={15}/> {langName(code)}</strong><small>Audio language</small></span>{(activeLanguage === code || langName(code).toLowerCase() === activeLanguage.toLowerCase()) && <Check size={18}/>}</button>)}
+          {p.subtitles.map((s, i) => <button key={s.id} data-wheel-index={audioLanguages.length + i} data-wheel-focused={wheelFocus === audioLanguages.length + i} style={wheelTransform(audioLanguages.length + i)} onFocus={e => { setWheelFocus(audioLanguages.length + i); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} className="wheel-option" onClick={() => p.onSubtitle(i)}><span style={counterRotate(audioLanguages.length + i)}><strong><Captions size={15}/> {s.label}</strong><small>Subtitle track</small></span></button>)}
+          <button data-wheel-index={audioLanguages.length + p.subtitles.length} data-wheel-focused={wheelFocus === audioLanguages.length + p.subtitles.length} style={wheelTransform(audioLanguages.length + p.subtitles.length)} onFocus={e => { setWheelFocus(audioLanguages.length + p.subtitles.length); syncFocusPortal(e.currentTarget.closest('[data-wheel-index]') as HTMLElement); }} className="wheel-option" onClick={() => p.onSubtitle(-1)}><span style={counterRotate(audioLanguages.length + p.subtitles.length)}><strong>Subtitles off</strong><small>Disable subtitles</small></span></button>
           {!audioLanguages.length && !p.subtitles.length && <div className="wheel-empty">No additional languages available.</div>}
         </div>}
       </div>
     </div>}
+  {focusPortal && createPortal(<div ref={portalHostRef} className="wheel-focus-portal" style={{ top: focusPortal.top, left: focusPortal.left, width: focusPortal.width, height: focusPortal.height }} />, document.body)}
   </section>;
+}
+function isEnglish(value: string) { return value.toLowerCase() === 'en' || value.toLowerCase().startsWith('en-') || value.toLowerCase() === 'english'; }
+function qualityRank(label: string) {
+  const text = label.toLowerCase();
+  if (text.includes('8k') || text.includes('4320p')) return 4320;
+  if (text.includes('4k') || text.includes('2160p') || text.includes('uhd')) return 2160;
+  if (text.includes('1440p') || text.includes('2k')) return 1440;
+  const match = text.match(/(\d{3,4})\s*p/);
+  return match ? Number(match[1]) : -1;
 }

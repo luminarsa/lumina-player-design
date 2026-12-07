@@ -418,3 +418,36 @@ input[type=range]{accent-color:var(--accent)}
   min-width:0;
   overflow:visible;
 }
+
+
+/* Focused Ferris-wheel item is mirrored into a body-level layer so the scroll viewport cannot clip it. */
+.wheel-focus-portal{
+  position:fixed;
+  z-index:2147483000;
+  pointer-events:none;
+  overflow:visible;
+  transform:scale(1.08);
+  transform-origin:center center;
+  filter:drop-shadow(0 12px 26px rgba(0,0,0,.32));
+}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"],
+.paused-floating-wheel .episode-wheel-card[data-wheel-focused="true"]{
+  opacity:0!important;
+  visibility:hidden!important;
+}
+.wheel-focus-portal .wheel-option,
+.wheel-focus-portal .episode-wheel-card{
+  opacity:1!important;
+  visibility:visible!important;
+  transform:none!important;
+  filter:none!important;
+  width:100%!important;
+  height:100%!important;
+  max-height:none!important;
+  z-index:1!important;
+}
+.wheel-focus-portal .episode-wheel-copy,
+.wheel-focus-portal .wheel-option>span{
+  overflow:visible!important;
+  max-width:none!important;
+}
