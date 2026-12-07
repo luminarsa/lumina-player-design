@@ -389,3 +389,12 @@ input[type=range]{accent-color:var(--accent)}
   .paused-menu-rail{height:auto;align-self:stretch;min-height:0}
 }
 
+
+
+/* Keep scaled Ferris-wheel cards inside the scroll viewport's padded safe area. */
+.paused-floating-wheel .wheel-option,
+.paused-floating-wheel .episode-wheel-card{position:relative;z-index:1;transform-origin:center center;}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"],
+.paused-floating-wheel .episode-wheel-card[data-wheel-focused="true"]{z-index:8;}
+.paused-floating-wheel .wheel-option[data-wheel-focused="true"]>span,
+.paused-floating-wheel .episode-wheel-card[data-wheel-focused="true"] .episode-wheel-copy{overflow:visible;}
