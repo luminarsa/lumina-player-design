@@ -1,66 +1,2053 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import Hls from 'hls.js';
-import { Play, Pause, Volume2, VolumeX, LoaderCircle, LogOut } from 'lucide-react';
+import {
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  LoaderCircle,
+  LogOut,
+  AudioLines,
+  SlidersHorizontal,
+  Check,
+} from 'lucide-react';
 import { loadMedia } from './lib/api';
-import { normalizePayload } from './lib/normalize';
-import { qualityRank } from './lib/quality';
+import {
+  detectAudioCapabilities,
+  formatChannelLabel,
+  normalizeHlsAudioTracks,
+  selectOptimalHlsAudioTrack,
+  type AudioCapabilities,
+  type HlsAudioTrackInfo,
+} from './lib/audioCapabilities';
+import {
+  AUDIO_PROFILES,
+  AdaptiveAudioDsp,
+  loadSavedAudioProfile,
+  saveAudioProfile,
+  type AudioProfileId,
+} from './lib/audioDsp';
+import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
+import { isHlsUrl, isMp4Url, normalizePayload } from './lib/normalize';
+import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
 import { LuminaTelemetry } from './lib/telemetry';
 import PausedExperience from './PausedExperience';
-const PARENT_ORIGIN=import.meta.env.VITE_PARENT_SITE_URL?.replace(/\/+$/,'')||'*';
-const LUMINA_API_BASE_URL=(import.meta.env.VITE_LUMINA_API_URL||'https://unified-streaming-backend.onrender.com').replace(/\/+$/,'');
-const q=new URLSearchParams(location.search), pathParts=location.pathname.split('/').filter(Boolean), routeType=pathParts[0]==='tv'?'tv':pathParts[0]==='movie'?'movie':null, type=(routeType||q.get('type'))==='tv'?'tv':'movie', initialSeason=Number(pathParts[2]||q.get('season')||1), initialEpisode=Number(pathParts[3]||q.get('episode')||1), requestedId=pathParts.length>1?pathParts[1]:(q.get('id')||''), api=q.get('api')||import.meta.env.VITE_SOURCE_API_URL||'https://media-source-aggregator-1.onrender.com', requestedTitle=q.get('title')||'Now Playing', tmdbToken=import.meta.env.VITE_TMDB_API_READ_ACCESS_TOKEN||'', TMDB='https://api.themoviedb.org/3', IMAGE='https://image.tmdb.org/t/p/w1280';
-type Meta={title:string;overview:string;poster:string;backdrop:string;numberOfEpisodes?:number;numberOfSeasons?:number;episodeTitle?:string;episodeOverview?:string;year?:string;genre?:string;rating?:string;cast?:string[]};
-export default function App(){
- const [resolvedId,setResolvedId]=useState(/^\d+$/.test(requestedId)?requestedId:'');
- const [embedAuth,setEmbedAuth]=useState<{token:string;platformId:string|null}>({token:'',platformId:null});
- const id=resolvedId;
- const video=useRef<HTMLVideoElement>(null), hls=useRef<Hls|null>(null), failed=useRef<Set<string>>(new Set()), mutedFallback=useRef(false), nextStarted=useRef(false), nextPromptShown=useRef(false), stallCount=useRef(0), sourceSwitchPosition=useRef<number|null>(null), lowBufferSamples=useRef(0), healthyBufferSince=useRef(0), lastAdaptiveSwitch=useRef(0), highestHlsLevel=useRef(-1);
- const [currentSeason,setCurrentSeason]=useState(initialSeason),[currentEpisode,setCurrentEpisode]=useState(initialEpisode),[nextEpisode,setNextEpisode]=useState<{season:number;episode:number;name?:string}|null>(null),[previousEpisode,setPreviousEpisode]=useState<{season:number;episode:number;name?:string}|null>(null),[nextVisible,setNextVisible]=useState(false),[nextSeconds,setNextSeconds]=useState(15),[sources,setSources]=useState<StreamSource[]>([]),[subs,setSubs]=useState<SubtitleTrack[]>([]),[active,setActive]=useState(0),[subIndex,setSubIndex]=useState(-1),[busy,setBusy]=useState(true),[playing,setPlaying]=useState(false),[started,setStarted]=useState(false),[settings,setSettings]=useState(false),[languageMenu,setLanguageMenu]=useState(false),[controlsVisible,setControlsVisible]=useState(false),[overlayMounted,setOverlayMounted]=useState(false),[volume,setVolume]=useState(.4),[speed,setSpeed]=useState(1),[quality,setQuality]=useState('Auto'),[playbackResolution,setPlaybackResolution]=useState(''),[clock,setClock]=useState(0),[duration,setDuration]=useState(0),[slowMessage,setSlowMessage]=useState(false),[errorMessage,setErrorMessage]=useState(''),[meta,setMeta]=useState<Meta>({title:requestedTitle,overview:'',poster:'',backdrop:'',cast:[]});
- const episodeProgress=useRef<Record<string,any>>({}),menuTimeout=useRef<number|null>(null),watchlistInFlight=useRef(false),telemetryRef=useRef<LuminaTelemetry|null>(null),lastTelemetryPosition=useRef(0);
- const [watchlistConfig,setWatchlistConfig]=useState<{url:string;token:string;platformId:string|null}|null>(()=>{const url=q.get('watchlistUrl')||q.get('watchlist_url')||q.get('addToWatchlistUrl')||'',token=q.get('watchlistToken')||q.get('watchlist_token')||q.get('bearerToken')||q.get('token')||'',platformId=q.get('platformId')||q.get('platform_id')||'';return url&&token?{url,token,platformId:platformId||null}:null}),[watchlistState,setWatchlistState]=useState<'idle'|'adding'|'added'|'error'>('idle');
- const source=sources[active], brand=q.get('brand')||q.get('logo')||'LUMINA', brandMark=q.get('mark')||(brand==='Disney'?'D':brand.slice(0,1)), accentColor=(q.get('color')||'ffffff').replace('#',''), accentCss='#'+(/^[0-9a-f]{3,8}$/i.test(accentColor)?accentColor:'ffffff'), languages=[...new Set(sources.flatMap(s=>s.availableLanguages?.length?s.availableLanguages:[s.languageCode||'und']))].filter(x=>x!=='und'), selectedLanguage=source?.languageCode||'en', title=meta.title||requestedTitle, summary=type==='tv'?(meta.episodeOverview||meta.overview):meta.overview;
- useEffect(()=>{if(errorMessage.endsWith('is not yet available on Lumina.')&&type==='movie'&&title&&title!=='Now Playing')setErrorMessage(`${title} is not yet available on Lumina.`)},[title,errorMessage,type]);
- useEffect(()=>{if(!embedAuth.token||!id||!/^[0-9]+$/.test(id)){telemetryRef.current=null;return}telemetryRef.current=new LuminaTelemetry({baseUrl:LUMINA_API_BASE_URL,token:embedAuth.token,platformId:embedAuth.platformId,tmdbId:Number(id),mediaType:type});lastTelemetryPosition.current=video.current?.currentTime||0;return()=>{telemetryRef.current=null}},[embedAuth.token,embedAuth.platformId,id,type]);
- const autoplay=useCallback(async()=>{const v=video.current;if(!v)return;v.volume=volume;v.muted=false;try{await v.play()}catch{mutedFallback.current=true;v.muted=true;try{await v.play()}catch{}}},[volume]);
- const unavailableMessage=()=>type==='tv'?`Episode ${currentEpisode} is not yet available on Lumina.`:`${title} is not yet available on Lumina.`;
- const failover=useCallback((failedId:string,allowAny=true)=>{failed.current.add(failedId);const remaining=sources.map((s,i)=>({s,i,rank:qualityRank(s.quality)})).filter(x=>x.i!==active&&!failed.current.has(x.s.id));const next=remaining.sort((a,b)=>b.rank-a.rank||Number(isEnglish(b.s))-Number(isEnglish(a.s)))[0]?.i;if(next!==undefined&&(allowAny||qualityRank(sources[next].quality)>0)){sourceSwitchPosition.current=video.current?.currentTime||0;lastAdaptiveSwitch.current=Date.now();lowBufferSamples.current=0;healthyBufferSince.current=0;setBusy(true);setActive(next)}else{setBusy(false);setErrorMessage(unavailableMessage())}},[active,sources,type,currentEpisode,title])
- useEffect(()=>{if(!id){if(!/^tt\\d+$/i.test(requestedId)||!tmdbToken){setBusy(false);setErrorMessage(!requestedId?'A TMDB or IMDb media ID is required.':'An IMDb embed requires the TMDB API Read Access Token.')}return}setBusy(true);setErrorMessage('');setStarted(false);setSources([]);setActive(0);failed.current.clear();const c=new AbortController();let stopped=false;const wait=(ms:number)=>new Promise<void>(resolve=>{const timer=window.setTimeout(resolve,ms);c.signal.addEventListener('abort',()=>{window.clearTimeout(timer);resolve()},{once:true})});(async()=>{let attempt=0;while(!c.signal.aborted&&!stopped){try{const raw=await loadMedia(api,{tmdbId:id,mediaType:type,...(type==='tv'?{season:currentSeason,episode:currentEpisode}:{}),title:q.get('title')||undefined,year:q.get('year')||undefined},c.signal);if(c.signal.aborted)return;const d=normalizePayload(raw,api),ordered=d.streams.sort((a,b)=>qualityRank(b.quality)-qualityRank(a.quality)||Number(isEnglish(b))-Number(isEnglish(a)));if(!ordered.length){setBusy(false);setErrorMessage(type==='tv'?`Episode ${currentEpisode} is not yet available on Lumina.`:`${title} is not yet available on Lumina.`);return}failed.current.clear();setSources(ordered);setSubs(d.subtitles);setSubIndex(d.subtitles.findIndex(s=>isEnglishLanguage(s.languageCode||s.language)));return}catch(e){if(c.signal.aborted)return;attempt+=1;await wait(Math.min(6000,1000*Math.pow(1.6,Math.min(attempt,4))))}}})();return()=>{stopped=true;c.abort()}},[id,type,currentSeason,currentEpisode,api]);
- useEffect(()=>{if(!tmdbToken||!/^tt\d+$/i.test(requestedId)||id)return;const c=new AbortController();fetch(`${TMDB}/find/${encodeURIComponent(requestedId)}?external_source=imdb_id`,{headers:{Authorization:`Bearer ${tmdbToken}`,accept:'application/json'},signal:c.signal}).then(r=>r.ok?r.json():Promise.reject()).then(d=>{const found=type==='movie'?d.movie_results?.[0]?.id:d.tv_results?.[0]?.id;if(found)setResolvedId(String(found));else{setBusy(false);setErrorMessage('We could not match that IMDb ID to a TMDB title.')}}).catch(()=>{if(!c.signal.aborted){setBusy(false);setErrorMessage('We could not look up that IMDb ID on TMDB.')}});return()=>c.abort()},[requestedId,id,type,tmdbToken]);
- useEffect(()=>{if(!tmdbToken||!id)return;const c=new AbortController(),headers={Authorization:`Bearer ${tmdbToken}`,accept:'application/json'},fetchMeta=(path:string)=>fetch(`${TMDB}/${path}?language=en-US`,{signal:c.signal,headers});const path=type==='movie'?'movie/'+id:'tv/'+id;fetchMeta(path).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,title:type==='movie'?d.title||requestedTitle:d.name||requestedTitle,overview:d.overview||'',poster:d.poster_path?IMAGE+d.poster_path:'',backdrop:d.backdrop_path?IMAGE+d.backdrop_path:'',numberOfEpisodes:d.number_of_episodes,numberOfSeasons:d.number_of_seasons,year:String((type==='movie'?d.release_date:d.first_air_date)||'').slice(0,4),genre:(d.genres||[]).slice(0,2).map((g:any)=>g.name).join(' · ')}))).catch(()=>{});fetchMeta(`${type==='movie'?'movie':'tv'}/${id}/credits`).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,cast:(d.cast||[]).slice(0,3).map((x:any)=>x.name)}))).catch(()=>{});const ratingPath=type==='movie'?`movie/${id}/release_dates`:`tv/${id}/content_ratings`;fetchMeta(ratingPath).then(r=>r.ok?r.json():Promise.reject()).then(d=>{const rows=type==='movie'?(d.results||[]).flatMap((country:any)=>(country.release_dates||[]).map((release:any)=>({...release,iso_3166_1:country.iso_3166_1}))):(d.results||[]);const value=['ZA','US'].map(code=>rows.find((x:any)=>x.iso_3166_1===code&&(x.certification||x.rating))).find(Boolean)||rows.find((x:any)=>x.certification||x.rating);if(value)setMeta(m=>({...m,rating:value.certification||value.rating}))}).catch(()=>{});if(type==='tv'){fetchMeta(`tv/${id}/season/${currentSeason}`).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,poster:d.poster_path?IMAGE+d.poster_path:m.poster}))).catch(()=>{});fetchMeta(`tv/${id}/season/${currentSeason}/episode/${currentEpisode}`).then(r=>r.ok?r.json():Promise.reject()).then(d=>setMeta(m=>({...m,episodeTitle:d.name,episodeOverview:d.overview||''}))).catch(()=>{})};return()=>c.abort()},[id,type,currentSeason,currentEpisode]);
- useEffect(()=>{const v=video.current;if(!v||!source)return;setQuality('source:'+source.id);hls.current?.destroy();hls.current=null;highestHlsLevel.current=-1;lowBufferSamples.current=0;setPlaybackResolution('');setBusy(true);setErrorMessage('');let hasStarted=false,restoredPosition=false,mp4QualityChecked=false;const updateResolution=()=>{if(v.videoWidth>0&&v.videoHeight>0){const height=v.videoHeight;setPlaybackResolution(`${height>=4320?'8K · ':height>=2160?'4K · ':''}${height}p · confirmed`);const isMp4=source.sourceType?.includes('mp4')||source.mimeType?.includes('mp4')||/\\.mp4(?:[?#]|$)/i.test(source.url);if(isMp4&&!mp4QualityChecked){mp4QualityChecked=true;const actualRank=qualityRank(height);const better=sources.map((item,index)=>({item,index,rank:qualityRank(item.quality)})).filter(x=>x.index!==active&&!failed.current.has(x.item.id)&&x.rank>actualRank).sort((a,b)=>b.rank-a.rank||Number(isEnglish(b.item))-Number(isEnglish(a.item)));setSources(prev=>prev.map((item,index)=>index===active?{...item,quality:height+'p'}:item));if(better.length){sourceSwitchPosition.current=v.currentTime||0;lastAdaptiveSwitch.current=Date.now();setBusy(true);setActive(better[0].index)}}}else if(source.quality&&source.quality!=='Unknown'){setPlaybackResolution(`${source.quality} · source-reported`)}};v.addEventListener('loadedmetadata',updateResolution);v.addEventListener('resize',updateResolution);const startupTimeout=window.setTimeout(()=>{if(!hasStarted){if(source.fallbackUrl){sourceSwitchPosition.current=video.current?.currentTime||0;setSources(prev=>prev.map((item,i)=>i===active?{...item,url:source.fallbackUrl!,fallbackUrl:''}:item));setBusy(true)}else failover(source.id)}},45000);const ready=()=>{if(hasStarted)return;if(v.readyState<HTMLMediaElement.HAVE_FUTURE_DATA)return;if(sourceSwitchPosition.current!==null&&!restoredPosition&&Number.isFinite(v.duration)&&v.duration>0){try{v.currentTime=Math.min(sourceSwitchPosition.current,Math.max(0,v.duration-0.25));sourceSwitchPosition.current=null;restoredPosition=true}catch{}}let ahead=0;for(let i=0;i<v.buffered.length;i++){const start=v.buffered.start(i),end=v.buffered.end(i);if(v.currentTime>=start-0.25&&v.currentTime<=end){ahead=end-v.currentTime;break}}const target=Number.isFinite(v.duration)&&v.duration>0?Math.min(18,Math.max(6,v.duration*0.12)):18;if(ahead<target)return;hasStarted=true;window.clearTimeout(startupTimeout);setDuration(v.duration||0);updateResolution();void autoplay()},fatal=()=>{sourceSwitchPosition.current=video.current?.currentTime||0;if(source.fallbackUrl){setSources(prev=>prev.map((item,i)=>i===active?{...item,url:source.fallbackUrl!,fallbackUrl:''}:item));setBusy(true)}else failover(source.id)};if(Hls.isSupported()&&(/\.m3u8(?:[?#]|$)/i.test(source.url)||source.mimeType?.includes('mpegurl'))){const h=new Hls({enableWorker:true,capLevelToPlayerSize:false,startLevel:-1,abrEwmaDefaultEstimate:25000000,abrBandWidthFactor:0.95,abrBandWidthUpFactor:0.8,maxBufferLength:90,maxMaxBufferLength:120,maxBufferSize:120*1000*1000,backBufferLength:45,startFragPrefetch:true,manifestLoadingTimeOut:15000,fragLoadingTimeOut:20000});hls.current=h;h.on(Hls.Events.MANIFEST_PARSED,()=>{const levels=h.levels||[];if(!levels.length)return;const highest=levels.reduce((best,level,index)=>{const current=levels[best];return level.height>current.height||(level.height===current.height&&level.bitrate>current.bitrate)?index:best},0);highestHlsLevel.current=highest;h.startLevel=highest;h.autoLevelCapping=highest;h.currentLevel=highest;const topHeight=levels[highest]?.height||0;setPlaybackResolution(topHeight?`Up to ${topHeight}p · HLS source`:'HLS quality detected')});h.on(Hls.Events.LEVEL_SWITCHED,updateResolution);h.on(Hls.Events.FRAG_CHANGED,updateResolution);h.loadSource(source.url);h.attachMedia(v);v.addEventListener('canplay',ready);v.addEventListener('progress',ready);h.on(Hls.Events.FRAG_BUFFERED,ready);h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)fatal()})}else{v.src=source.url;v.addEventListener('canplay',ready);v.addEventListener('progress',ready);v.onerror=fatal;v.load()}return()=>{window.clearTimeout(startupTimeout);hls.current?.destroy();hls.current=null;v.removeEventListener('canplay',ready);v.removeEventListener('progress',ready);v.removeEventListener('loadedmetadata',updateResolution);v.removeEventListener('resize',updateResolution);v.onerror=null;v.onloadedmetadata=null}},[active,source?.url]);
 
- useEffect(()=>{const timer=window.setInterval(()=>{const v=video.current;if(!v||busy||!started||!playing||!source)return;const now=Date.now();if(now-lastAdaptiveSwitch.current<12000)return;let ahead=0;for(let i=0;i<v.buffered.length;i++){if(v.currentTime>=v.buffered.start(i)-0.25&&v.currentTime<=v.buffered.end(i)){ahead=v.buffered.end(i)-v.currentTime;break}}if(ahead<3||v.readyState<HTMLMediaElement.HAVE_FUTURE_DATA){lowBufferSamples.current+=1;healthyBufferSince.current=0;if(lowBufferSamples.current>=2){lowBufferSamples.current=0;const engine=hls.current;if(engine&&engine.levels.length>1){const current=engine.currentLevel>=0?engine.currentLevel:engine.loadLevel;if(current>0){engine.currentLevel=current-1;lastAdaptiveSwitch.current=now}else if(current<=0)failover(source.id,false)}else failover(source.id,false)}return}lowBufferSamples.current=0;if(hls.current&&hls.current.levels.length>1){if(ahead>=25){if(!healthyBufferSince.current)healthyBufferSince.current=now;if(now-healthyBufferSince.current>=45000){const engine=hls.current,current=engine.currentLevel>=0?engine.currentLevel:engine.loadLevel;if(current<highestHlsLevel.current){engine.currentLevel=current+1;lastAdaptiveSwitch.current=now}healthyBufferSince.current=0}}else healthyBufferSince.current=0;return}if(ahead>=25){if(!healthyBufferSince.current)healthyBufferSince.current=now;if(now-healthyBufferSince.current>=45000){const currentRank=qualityRank(source.quality);const upgrades=sources.map((s,i)=>({s,i,rank:qualityRank(s.quality)})).filter(x=>x.i!==active&&!failed.current.has(x.s.id)&&x.rank>currentRank).sort((a,b)=>a.rank-b.rank);if(upgrades.length){sourceSwitchPosition.current=v.currentTime;lastAdaptiveSwitch.current=now;healthyBufferSince.current=0;setBusy(true);setActive(upgrades[0].i)}}}else healthyBufferSince.current=0},3000);return()=>window.clearInterval(timer)},[active,busy,started,playing,source?.id,source?.quality,sources,failover]);
- useEffect(()=>{if(!busy)return;const frame=window.requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.loading-exit')?.focus());return()=>window.cancelAnimationFrame(frame)},[busy,active]);
- useEffect(()=>{const v=video.current;if(!v)return;v.volume=volume;v.playbackRate=speed;if(mutedFallback.current&&!v.paused){v.muted=false;mutedFallback.current=false}},[volume,speed]);
- useEffect(()=>{const v=video.current;if(!v)return;v.querySelectorAll('track').forEach(t=>t.remove());if(subIndex<0||!subs[subIndex])return;let obj:string|undefined,stop=false;const s=subs[subIndex];(async()=>{let src=s.url;if((s.format||'').toLowerCase().includes('srt')||/\.srt(?:[?#]|$)/i.test(src)){const r=await fetch(src);if(!r.ok)throw Error();const raw=(await r.text()).replace(/^\uFEFF/,'').replace(/\r/g,'');obj=URL.createObjectURL(new Blob(['WEBVTT\n\n'+raw.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g,'$1.$2').replace(/^\d+\s*$/gm,'')],{type:'text/vtt'}));src=obj}if(stop)return;const t=document.createElement('track');t.kind='subtitles';t.label=s.label;t.srclang=(s.languageCode||'en').slice(0,2);t.src=src;t.default=true;v.appendChild(t);t.track.mode='showing'})().catch(()=>{});return()=>{stop=true;if(obj)URL.revokeObjectURL(obj)}},[subs,subIndex]);
- useEffect(()=>{const t=window.setTimeout(()=>setSlowMessage(true),8000);return()=>window.clearTimeout(t)},[]);
- const unlock=()=>{if(video.current&&mutedFallback.current){video.current.muted=false;mutedFallback.current=false}},togglePlay=()=>{unlock();if(video.current?.paused)void video.current.play();else video.current?.pause()},seek=(n:number)=>{if(video.current)video.current.currentTime=Math.max(0,Math.min(video.current.duration||Infinity,video.current.currentTime+n))},changeLanguage=(code:string)=>{const i=sources.findIndex(s=>s.languageCode===code||s.availableLanguages?.includes(code));if(i>=0&&i!==active){sourceSwitchPosition.current=video.current?.currentTime||0;setBusy(true);setActive(i)}setSubIndex(subs.findIndex(s=>s.languageCode===code))},exit=()=>{window.parent.postMessage({type:'LUMINA_PLAYER_EXIT'},PARENT_ORIGIN);window.dispatchEvent(new CustomEvent('lumina-player-exit'))},addToWatchlist=async()=>{if(watchlistInFlight.current||watchlistState==='added')return;watchlistInFlight.current=true;const detail={type,id,tmdbId:id,mediaType:type,season:type==='tv'?currentSeason:undefined,episode:type==='tv'?currentEpisode:undefined,title,poster:meta.poster,overview:summary,addedAt:new Date().toISOString()};try{if(!watchlistConfig?.url||!watchlistConfig.token){setWatchlistState('idle');return}if(!id)throw new Error('A TMDB media ID is required to add this title to the watchlist.');setWatchlistState('adding');const payload={platform_id:watchlistConfig.platformId??null,tmdb_id:Number(id)||id,media_type:type};const response=await fetch(watchlistConfig.url,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','Authorization':`Bearer ${watchlistConfig.token}`},body:JSON.stringify(payload)});if(!response.ok)throw new Error(`Watchlist API returned ${response.status}`);setWatchlistState('added');window.parent.postMessage({type:'LUMINA_WATCHLIST_RESULT',data:{success:true,media:detail}},PARENT_ORIGIN)}catch(error){setWatchlistState('error');window.parent.postMessage({type:'LUMINA_WATCHLIST_RESULT',data:{success:false,error:error instanceof Error?error.message:'Request failed',media:detail}},PARENT_ORIGIN)}finally{watchlistInFlight.current=false}};
- useEffect(()=>{const move=(d:number)=>{const els=Array.from(document.querySelectorAll<HTMLElement>('.loading-exit,.paused-experience button,.paused-experience select,.next-episode,.control-dock button,.menu button,.menu select')).filter(e=>e.offsetParent!==null);if(!els.length)return;const i=els.indexOf(document.activeElement as HTMLElement);els[(i+d+els.length)%els.length].focus();els[(i+d+els.length)%els.length].scrollIntoView({block:'nearest'})};const key=(e:KeyboardEvent)=>{const el=e.target as HTMLElement|null,inMenu=!!el?.closest('.menu'),inControls=!!el?.closest('.control-dock'),inPausedAction=!!el?.closest('.paused-experience'),inNext=!!el?.closest('.next-episode'),inLoading=!!el?.closest('.loading-exit');if(e.key==='Enter'||e.key===' '){if(!inControls&&!inMenu&&!inPausedAction&&!inNext&&!inLoading){e.preventDefault();togglePlay()}return}if(e.key==='ArrowUp'||e.key==='ArrowDown'){if(!inControls&&!inMenu&&!inPausedAction&&!inNext&&!inLoading){e.preventDefault();setControlsVisible(true);window.requestAnimationFrame(()=>{const target=busy?document.querySelector<HTMLButtonElement>('.loading-exit'):(!playing&&started)?document.querySelector<HTMLButtonElement>('.paused-actions button'):document.querySelector<HTMLButtonElement>('.next-episode')||document.querySelector<HTMLButtonElement>('.control-dock button');target?.focus()})}else if(inLoading){e.preventDefault();move(e.key==='ArrowDown'?1:-1)}else if(inMenu){e.preventDefault();move(e.key==='ArrowDown'?1:-1)}else if(inPausedAction||inNext){e.preventDefault();move(e.key==='ArrowDown'?1:-1)}else if(e.key==='ArrowUp'){e.preventDefault();document.querySelector<HTMLElement>('.menu button,.menu select')?.focus()}return}if(e.key==='ArrowLeft'||e.key==='ArrowRight'){if(inMenu||inControls||inPausedAction||inNext||inLoading){e.preventDefault();move(e.key==='ArrowRight'?1:-1)}else{e.preventDefault();seek(e.key==='ArrowRight'?10:-10)}}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[sources,active,settings,languageMenu,playing,started]);
- useEffect(()=>{nextStarted.current=false;nextPromptShown.current=false},[currentSeason,currentEpisode]);
- const loadEpisode=(target:{season:number;episode:number;name?:string}|null)=>{if(!target)return;sourceSwitchPosition.current=null;nextStarted.current=true;setNextVisible(false);setNextEpisode(null);setCurrentSeason(target.season);setCurrentEpisode(target.episode);setMeta(m=>({...m,episodeTitle:target.name||'',episodeOverview:''}));setSources([]);setActive(0);setBusy(true);setStarted(false);setPlaying(false);setClock(0);setDuration(0);setPreviousEpisode(null)};const advanceEpisode=()=>{if(!nextEpisode||nextStarted.current)return;loadEpisode(nextEpisode)};const goPreviousEpisode=()=>{if(previousEpisode)loadEpisode(previousEpisode)};
- useEffect(()=>{if(started&&!busy&&!playing){setOverlayMounted(true);return}if(playing){const timer=window.setTimeout(()=>setOverlayMounted(false),360);return()=>window.clearTimeout(timer)}},[started,busy,playing]);
- useEffect(()=>{const receiveConfig=(event:MessageEvent)=>{if(event.source!==window.parent||(PARENT_ORIGIN!=='*'&&event.origin!==PARENT_ORIGIN)||!event.data||event.data.type!=='LUMINA_CONFIG')return;const data=event.data.data||{};const bearer=data.bearerToken||data.authToken||data.token;const platform=data.platformId??data.platform_id??null;if(typeof bearer==='string'&&bearer.trim()){setEmbedAuth({token:bearer.trim(),platformId:typeof platform==='string'&&platform.trim()?platform.trim():null})}const config=data.watchlist;if(config&&typeof config.url==='string'&&typeof config.token==='string'&&(config.platformId===null||config.platform_id===null||typeof (config.platformId||config.platform_id)==='string')){setWatchlistConfig({url:config.url,token:config.token,platformId:config.platformId||config.platform_id||null})}};window.addEventListener('message',receiveConfig);return()=>window.removeEventListener('message',receiveConfig)},[]);
- useEffect(()=>{if(!controlsVisible&&!settings&&!languageMenu){if(menuTimeout.current!==null)window.clearTimeout(menuTimeout.current);menuTimeout.current=null;return}const hide=()=>{setSettings(false);setLanguageMenu(false);setControlsVisible(false);if(document.activeElement instanceof HTMLElement)document.activeElement.blur();menuTimeout.current=null};const reset=()=>{if(menuTimeout.current!==null)window.clearTimeout(menuTimeout.current);menuTimeout.current=window.setTimeout(hide,4000)};const onKeyDown=(event:KeyboardEvent)=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(event.key))reset()};reset();window.addEventListener('pointerdown',reset,true);window.addEventListener('keydown',onKeyDown,true);window.addEventListener('focusin',reset,true);window.addEventListener('wheel',reset,{passive:true});return()=>{window.removeEventListener('pointerdown',reset,true);window.removeEventListener('keydown',onKeyDown,true);window.removeEventListener('focusin',reset,true);window.removeEventListener('wheel',reset);if(menuTimeout.current!==null)window.clearTimeout(menuTimeout.current)}},[controlsVisible,settings,languageMenu]);
- const postPlayerEvent=(event:string)=>{const v=video.current;if(!v)return;window.parent.postMessage({type:'PLAYER_EVENT',data:{event,currentTime:v.currentTime||0,duration:Number.isFinite(v.duration)?v.duration:0,tmdbId:Number(id)||id,mediaType:type,...(type==='tv'?{season:currentSeason,episode:currentEpisode}:{})}},PARENT_ORIGIN)};
- useEffect(()=>{if(type!=='tv'||!tmdbToken||!id)return;const c=new AbortController(),headers={Authorization:`Bearer ${tmdbToken}`,accept:'application/json'},get=(p:string)=>fetch(`${TMDB}/${p}?language=en-US`,{headers,signal:c.signal}).then(r=>r.ok?r.json():Promise.reject());(async()=>{try{const show=await get(`tv/${id}`),seasons=(show.seasons||[]).filter((x:any)=>x.season_number>0&&x.episode_count>0).sort((a:any,b:any)=>a.season_number-b.season_number),current=await get(`tv/${id}/season/${currentSeason}`),episodes=(current.episodes||[]).filter((x:any)=>x.episode_number>0).sort((a:any,b:any)=>a.episode_number-b.episode_number),later=episodes.find((x:any)=>x.episode_number>currentEpisode),earlier=[...episodes].reverse().find((x:any)=>x.episode_number<currentEpisode);if(later)setNextEpisode({season:currentSeason,episode:later.episode_number,name:later.name});else{const following=seasons.find((x:any)=>x.season_number>currentSeason);if(following){const next=await get(`tv/${id}/season/${following.season_number}`),first=(next.episodes||[]).filter((x:any)=>x.episode_number>0).sort((a:any,b:any)=>a.episode_number-b.episode_number)[0];setNextEpisode(first?{season:following.season_number,episode:first.episode_number,name:first.name}:null)}else setNextEpisode(null)}if(earlier)setPreviousEpisode({season:currentSeason,episode:earlier.episode_number,name:earlier.name});else{const prior=[...seasons].reverse().find((x:any)=>x.season_number<currentSeason);if(prior){const prevSeason=await get(`tv/${id}/season/${prior.season_number}`),last=(prevSeason.episodes||[]).filter((x:any)=>x.episode_number>0).sort((a:any,b:any)=>b.episode_number-a.episode_number)[0];setPreviousEpisode(last?{season:prior.season_number,episode:last.episode_number,name:last.name}:null)}else setPreviousEpisode(null)}}catch{setNextEpisode(null);setPreviousEpisode(null)}})();return()=>c.abort()},[type,id,currentSeason,currentEpisode,tmdbToken]);
- useEffect(()=>{if(!nextVisible)return;const timer=window.setInterval(()=>setNextSeconds(v=>{if(v<=1){window.clearInterval(timer);setNextVisible(false);return 0}return v-1}),1000);return()=>window.clearInterval(timer)},[nextVisible,nextEpisode]);
- useEffect(()=>{const timer=window.setInterval(()=>{const v=video.current;if(!v||!Number.isFinite(v.duration)||v.duration<=0||v.currentTime<=0)return;const progress={watched:v.currentTime,duration:v.duration},now=Date.now(),base={id:Number(id)||id,type,title,poster_path:meta.poster?meta.poster.replace(IMAGE,''):null,backdrop_path:meta.backdrop?meta.backdrop.replace(IMAGE,''):null,progress,last_updated:now},episodeKey=`s${currentSeason}e${currentEpisode}`,episodeData={season:String(currentSeason),episode:String(currentEpisode),progress,last_updated:now};if(type==='tv')episodeProgress.current[episodeKey]=episodeData;const data=type==='tv'?{...base,number_of_episodes:meta.numberOfEpisodes,number_of_seasons:meta.numberOfSeasons,last_season_watched:String(currentSeason),last_episode_watched:String(currentEpisode),show_progress:{...episodeProgress.current}}:base;window.parent.postMessage({type:'MEDIA_DATA',data},PARENT_ORIGIN);postPlayerEvent('timeupdate')},15000);return()=>window.clearInterval(timer)},[id,type,title,meta.poster,currentSeason,currentEpisode]);
- const fmt=(n:number)=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'0:00';
- return <main className="player-shell" style={{'--accent':accentCss} as CSSProperties & {'--accent':string}} onPointerDown={unlock} onPointerMove={()=>{if(!controlsVisible)setControlsVisible(true)}}>
-  <video ref={video} className="video" playsInline autoPlay preload="auto" onTimeUpdate={()=>{const v=video.current;if(!v)return;setClock(v.currentTime||0);if(playing&&telemetryRef.current&&v.currentTime-lastTelemetryPosition.current>=60){lastTelemetryPosition.current=v.currentTime;void telemetryRef.current.send('timeupdate',{position:v.currentTime,duration:v.duration||0,season:type==='tv'?currentSeason:null,episode:type==='tv'?currentEpisode:null})}if(type==='tv'&&nextEpisode&&!nextStarted.current&&!nextPromptShown.current&&v.duration>0&&v.duration-v.currentTime<=45){nextPromptShown.current=true;setNextVisible(true);setNextSeconds(15)}}} onDurationChange={()=>setDuration(video.current?.duration||0)} onPlay={()=>{setPlaying(true);lastTelemetryPosition.current=video.current?.currentTime||0;if(telemetryRef.current)void telemetryRef.current.send('play',{position:video.current?.currentTime||0,duration:video.current?.duration||0,season:type==='tv'?currentSeason:null,episode:type==='tv'?currentEpisode:null});postPlayerEvent('play')}} onPlaying={()=>{stallCount.current=0;setBusy(false);setStarted(true);setPlaying(true)}} onWaiting={()=>{if(started&&!busy){stallCount.current+=1;if(stallCount.current>=2){stallCount.current=0;const engine=hls.current;if(engine&&engine.levels.length>1){const current=engine.currentLevel>=0?engine.currentLevel:engine.loadLevel;if(current>0){engine.currentLevel=current-1;lastAdaptiveSwitch.current=Date.now()}}else if(source)failover(source.id)}}}} onPause={()=>{setPlaying(false);setControlsVisible(true);if(telemetryRef.current)void telemetryRef.current.send('pause',{position:video.current?.currentTime||0,duration:video.current?.duration||0,season:type==='tv'?currentSeason:null,episode:type==='tv'?currentEpisode:null});postPlayerEvent('pause')}} onSeeked={()=>{const v=video.current;if(v){lastTelemetryPosition.current=v.currentTime;if(telemetryRef.current)void telemetryRef.current.send('seeked',{position:v.currentTime,duration:v.duration||0,season:type==='tv'?currentSeason:null,episode:type==='tv'?currentEpisode:null})}postPlayerEvent('seeked')}} onEnded={()=>{const v=video.current;if(telemetryRef.current)void telemetryRef.current.send('ended',{position:v?.currentTime||0,duration:v?.duration||0,season:type==='tv'?currentSeason:null,episode:type==='tv'?currentEpisode:null});postPlayerEvent('ended');if(type==='tv'&&nextEpisode&&!nextStarted.current)advanceEpisode()}} onClick={togglePlay}/>
-  <div className={started && playing && !controlsVisible && !nextVisible ? "shade shade-clear" : "shade"}/>
-  {!started&&!errorMessage&&<div className="preplay">{meta.poster&&<img className="poster" src={meta.poster} alt=""/>}<div className="preplay-copy"><span className="eyebrow">{type==='tv'?`SEASON ${currentSeason} · EPISODE ${currentEpisode}`:'NOW PLAYING'}</span><h1>{title}{type==='tv'&&meta.episodeTitle&&<small>{meta.episodeTitle}</small>}</h1><p>{summary||'Your entertainment is getting ready.'}</p></div></div>}
-  {overlayMounted&&started&&!busy&&<div className={"paused-overlay "+(playing?'is-leaving':'')}><PausedExperience type={type} title={title} platform={brand} year={meta.year||''} genre={meta.genre||''} rating={meta.rating||''} seasons={meta.numberOfSeasons} totalEpisodes={meta.numberOfEpisodes} overview={type==='tv'?meta.overview:summary} cast={meta.cast||[]} poster={meta.poster} tmdbId={id} season={currentSeason} episode={currentEpisode} tmdbToken={tmdbToken} sources={sources} subtitles={subs} activeSource={active} activeSubtitle={subIndex} quality={quality} playbackResolution={playbackResolution} hlsLevels={(hls.current?.levels||[]).map((l,i)=>({height:l.height,index:i}))} watchlistAvailable={!!watchlistConfig} watchlistState={watchlistState} onWatchlist={addToWatchlist} onResume={togglePlay} onQuality={(value)=>{setQuality(value);if(value.startsWith('hls:')){if(hls.current)hls.current.currentLevel=Number(value.slice(4))}else if(value==='Auto'){if(sources.length&&active!==0){sourceSwitchPosition.current=video.current?.currentTime||0;setBusy(true);setActive(0)}if(hls.current&&highestHlsLevel.current>=0)hls.current.currentLevel=highestHlsLevel.current}else if(value.startsWith('source:')){const index=sources.findIndex(x=>x.id===value.slice(7));if(index>=0&&index!==active){sourceSwitchPosition.current=video.current?.currentTime||0;setBusy(true);setActive(index)}}}} onLanguage={changeLanguage} onSubtitle={setSubIndex} onEpisode={(ep)=>loadEpisode({season:ep.season_number,episode:ep.episode_number,name:ep.name})}/></div>}
-  {!busy&&!errorMessage&&controlsVisible&&<header className="topbar"><div className="brand"><span className={brand==='Disney'?'brand-mark disney-mark':'brand-mark'}>{brandMark}</span>{brand}</div><div className="media-title">{title}</div></header>}
-  {busy&&<div className="center-state loading-state"><LoaderCircle className="spin" size={38}/><span>{slowMessage?'Still preparing playback…':'Preparing your experience'}</span><button className="loading-exit" onClick={exit}><LogOut size={17}/> Exit</button></div>}
-  {errorMessage&&!busy&&<div className="center-state error"><span>{errorMessage}</span><button className="loading-exit" onClick={exit}><LogOut size={17}/> Exit</button></div>}
-  {nextVisible&&nextEpisode&&<button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{width:((15-nextSeconds)/15*100)+'%'}}/></button>}
-  {!busy&&<div className={"control-dock "+(controlsVisible?"visible":"")}><div className="timeline"><span>{fmt(clock)}</span><input aria-label="Seek" type="range" min="0" max={duration||100} value={Math.min(clock,duration||100)} onChange={e=>{if(video.current)video.current.currentTime=Number(e.target.value)}}/><span>{fmt(duration)}</span></div><div className="control-row"><div className="control-group"><button aria-label={playing?'Pause':'Play'} onClick={togglePlay}>{playing?<Pause/>:<Play/>}</button><button aria-label="Volume down" onClick={()=>setVolume(v=>Math.max(0,+(v-.1).toFixed(2)))}><VolumeX/></button><button aria-label="Volume up" onClick={()=>setVolume(v=>Math.min(1,+(v+.1).toFixed(2)))}><Volume2/></button></div><div className="control-group"><button aria-label="Exit player" onClick={exit}><LogOut/></button></div></div></div>}
- </main>
+const PARENT_ORIGIN = import.meta.env.VITE_PARENT_SITE_URL?.replace(/\/+$/, '') || '*';
+const LUMINA_API_BASE_URL = (
+  import.meta.env.VITE_LUMINA_API_URL || 'https://unified-streaming-backend.onrender.com'
+).replace(/\/+$/, '');
+
+const q = new URLSearchParams(location.search);
+const pathParts = location.pathname.split('/').filter(Boolean);
+const routeType = pathParts[0] === 'tv' ? 'tv' : pathParts[0] === 'movie' ? 'movie' : null;
+const type: 'movie' | 'tv' = (routeType || q.get('type')) === 'tv' ? 'tv' : 'movie';
+const initialSeason = Number(pathParts[2] || q.get('season') || 1);
+const initialEpisode = Number(pathParts[3] || q.get('episode') || 1);
+const requestedId = pathParts.length > 1 ? pathParts[1] : (q.get('id') || '');
+const api = q.get('api') || import.meta.env.VITE_SOURCE_API_URL || 'https://media-source-aggregator-1.onrender.com';
+const requestedTitle = q.get('title') || 'Now Playing';
+const tmdbToken = import.meta.env.VITE_TMDB_API_READ_ACCESS_TOKEN || '';
+const TMDB = 'https://api.themoviedb.org/3';
+const IMAGE = 'https://image.tmdb.org/t/p/w1280';
+
+type Meta = {
+  title: string;
+  overview: string;
+  poster: string;
+  backdrop: string;
+  numberOfEpisodes?: number;
+  numberOfSeasons?: number;
+  episodeTitle?: string;
+  episodeOverview?: string;
+  year?: string;
+  genre?: string;
+  rating?: string;
+  cast?: string[];
+};
+
+function safeDecodeUrl(url: string): string {
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    return url;
+  }
 }
-function isEnglish(s:StreamSource){return s.languageCode==='en'||s.availableLanguages?.includes('en')||/english/i.test(s.language)}
-function isEnglishLanguage(v:string){return /^(en|eng|english)$/i.test(v.trim())||/english/i.test(v)}
-function languageName(c:string){try{return new Intl.DisplayNames(['en'],{type:'language'}).of(c)||c.toUpperCase()}catch{return c.toUpperCase()}}
 
+function isSrtSubtitle(track: SubtitleTrack): boolean {
+  if ((track.format || '').toLowerCase().includes('srt')) return true;
+  if (/\.srt(?:[?#&]|$)/i.test(track.url)) return true;
+  if (/\.srt(?:[?#&]|$)/i.test(safeDecodeUrl(track.url))) return true;
+  return false;
+}
+
+function convertSrtToVtt(raw: string): string {
+  const clean = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const converted = clean
+    .replace(/^\s*\d+\s*$/gm, '')
+    .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, (_, time, ms) => {
+      const padded = time.length === 7 ? '0' + time : time;
+      return `${padded}.${ms}`;
+    });
+  return 'WEBVTT\n\n' + converted.trim() + '\n';
+}
+
+function findBestSubtitleIndex(subtitles: SubtitleTrack[], languageCode: string): number {
+  const target = normalizeLanguageCode(languageCode);
+  if (target === 'und') return -1;
+  return subtitles.findIndex(
+    s => normalizeLanguageCode(s.languageCode || s.language) === target
+  );
+}
+
+function sourceMatchesLanguage(source: StreamSource, languageCode: string): boolean {
+  const target = normalizeLanguageCode(languageCode);
+  if (target === 'und') return false;
+  if (normalizeLanguageCode(source.languageCode || source.language) === target) return true;
+  return (source.availableLanguages || []).some(l => normalizeLanguageCode(l) === target);
+}
+
+export default function App() {
+  const [resolvedId, setResolvedId] = useState(/^\d+$/.test(requestedId) ? requestedId : '');
+  const [embedAuth, setEmbedAuth] = useState<{ token: string; platformId: string | null }>({
+    token: '',
+    platformId: null,
+  });
+  const id = resolvedId;
+
+  const video = useRef<HTMLVideoElement>(null);
+  const hls = useRef<Hls | null>(null);
+  const dspRef = useRef<AdaptiveAudioDsp | null>(null);
+  const corsBlockedUrls = useRef<Set<string>>(new Set());
+  const audioCapsRef = useRef<AudioCapabilities>({
+    ec3: false,
+    ac4: false,
+    aac51: false,
+    opus51: false,
+    aac: true,
+    opus: true,
+    maxChannels: 2,
+  });
+  const manualHlsAudioTrack = useRef<number | null>(null);
+
+  const failed = useRef<Set<string>>(new Set());
+  const failedUrls = useRef<Set<string>>(new Set());
+  const downgraded = useRef<Set<string>>(new Set());
+  const hasDowngraded = useRef(false);
+  const mutedFallback = useRef(false);
+  const nextStarted = useRef(false);
+  const nextPromptShown = useRef(false);
+  const stallCount = useRef(0);
+  const sourceSwitchPosition = useRef<number | null>(null);
+  const lowBufferSamples = useRef(0);
+  const healthyBufferSince = useRef(0);
+  const lastAdaptiveSwitch = useRef(0);
+  const highestHlsLevel = useRef(-1);
+  const qualityModeRef = useRef<'auto' | 'manual'>('auto');
+  const activeLanguageRef = useRef<string>('en');
+
+  const [videoKey, setVideoKey] = useState(0);
+  const [currentSeason, setCurrentSeason] = useState(initialSeason);
+  const [currentEpisode, setCurrentEpisode] = useState(initialEpisode);
+  const [nextEpisode, setNextEpisode] = useState<{ season: number; episode: number; name?: string } | null>(null);
+  const [previousEpisode, setPreviousEpisode] = useState<{ season: number; episode: number; name?: string } | null>(null);
+  const [nextVisible, setNextVisible] = useState(false);
+  const [nextSeconds, setNextSeconds] = useState(15);
+  const [sources, setSources] = useState<StreamSource[]>([]);
+  const [subs, setSubs] = useState<SubtitleTrack[]>([]);
+  const [active, setActive] = useState(0);
+  const [subIndex, setSubIndex] = useState(-1);
+  const [busy, setBusy] = useState(true);
+  const [playing, setPlaying] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const [overlayMounted, setOverlayMounted] = useState(false);
+
+  // Start playback at maximum volume setting
+  const [volume, setVolume] = useState(1);
+  const [speed] = useState(1);
+  const [quality, setQuality] = useState('Auto');
+  const [playbackResolution, setPlaybackResolution] = useState('');
+  const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
+  const [dspStatus, setDspStatus] = useState<'pending' | 'active' | 'native-fallback'>('pending');
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<HlsAudioTrackInfo[]>([]);
+  const [clock, setClock] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [slowMessage, setSlowMessage] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [meta, setMeta] = useState<Meta>({
+    title: requestedTitle,
+    overview: '',
+    poster: '',
+    backdrop: '',
+    cast: [],
+  });
+
+  const episodeProgress = useRef<Record<string, any>>({});
+  const menuTimeout = useRef<number | null>(null);
+  const watchlistInFlight = useRef(false);
+  const telemetryRef = useRef<LuminaTelemetry | null>(null);
+  const lastTelemetryPosition = useRef(0);
+
+  const [watchlistConfig, setWatchlistConfig] = useState<{
+    url: string;
+    token: string;
+    platformId: string | null;
+  } | null>(() => {
+    const url = q.get('watchlistUrl') || q.get('watchlist_url') || q.get('addToWatchlistUrl') || '';
+    const token = q.get('watchlistToken') || q.get('watchlist_token') || q.get('bearerToken') || q.get('token') || '';
+    const platformId = q.get('platformId') || q.get('platform_id') || '';
+    return url && token ? { url, token, platformId: platformId || null } : null;
+  });
+  const [watchlistState, setWatchlistState] = useState<'idle' | 'adding' | 'added' | 'error'>('idle');
+
+  const source = sources[active];
+  const brand = q.get('brand') || q.get('logo') || 'LUMINA';
+  const brandMark = q.get('mark') || (brand === 'Disney' ? 'D' : brand.slice(0, 1));
+  const accentColor = (q.get('color') || 'ffffff').replace('#', '');
+  const accentCss = '#' + (/^[0-9a-f]{3,8}$/i.test(accentColor) ? accentColor : 'ffffff');
+  const title = meta.title || requestedTitle;
+  const summary = type === 'tv' ? meta.episodeOverview || meta.overview : meta.overview;
+
+  // Probe browser/OS audio capabilities once on mount
+  useEffect(() => {
+    let activeFlag = true;
+    void detectAudioCapabilities().then(caps => {
+      if (!activeFlag) return;
+      audioCapsRef.current = caps;
+      if (hls.current?.audioTracks?.length) {
+        setHlsAudioTracks(
+          normalizeHlsAudioTracks(hls.current.audioTracks, hls.current.audioTrack, caps)
+        );
+      }
+    });
+    return () => {
+      activeFlag = false;
+    };
+  }, []);
+
+  // Clean up DSP AudioContext on unmount
+  useEffect(() => {
+    return () => {
+      dspRef.current?.destroy();
+      dspRef.current = null;
+    };
+  }, []);
+
+  // Sync audio profile changes into live DSP graph and persist selection
+  useEffect(() => {
+    saveAudioProfile(audioProfile);
+    if (dspRef.current?.isAttachedTo(video.current)) {
+      dspRef.current.setProfile(audioProfile);
+    }
+  }, [audioProfile]);
+
+  const ensureDspEngaged = useCallback(
+    (profileOverride?: AudioProfileId) => {
+      const v = video.current;
+      const currentUrl = source?.url || '';
+      if (!v || !currentUrl) return;
+      if (corsBlockedUrls.current.has(currentUrl)) {
+        setDspStatus('native-fallback');
+        return;
+      }
+      if (!dspRef.current) {
+        dspRef.current = new AdaptiveAudioDsp();
+      }
+      const targetProfile = profileOverride || audioProfile;
+      const attached = dspRef.current.attach(v, targetProfile);
+      if (attached) {
+        void dspRef.current.resume();
+        setDspStatus('active');
+      }
+    },
+    [audioProfile, source?.url]
+  );
+
+  useEffect(() => {
+    if (errorMessage.endsWith('is not yet available on Lumina.') && type === 'movie' && title && title !== 'Now Playing') {
+      setErrorMessage(`${title} is not yet available on Lumina.`);
+    }
+  }, [title, errorMessage, type]);
+
+  useEffect(() => {
+    if (!embedAuth.token || !id || !/^[0-9]+$/.test(id)) {
+      telemetryRef.current = null;
+      return;
+    }
+    telemetryRef.current = new LuminaTelemetry({
+      baseUrl: LUMINA_API_BASE_URL,
+      token: embedAuth.token,
+      platformId: embedAuth.platformId,
+      tmdbId: Number(id),
+      mediaType: type,
+    });
+    lastTelemetryPosition.current = video.current?.currentTime || 0;
+    return () => {
+      telemetryRef.current = null;
+    };
+  }, [embedAuth.token, embedAuth.platformId, id, type]);
+
+  const autoplay = useCallback(async () => {
+    const v = video.current;
+    if (!v) return;
+    v.volume = volume;
+    v.muted = false;
+    try {
+      await v.play();
+    } catch {
+      mutedFallback.current = true;
+      v.muted = true;
+      try {
+        await v.play();
+      } catch {
+        // Autoplay may require user interaction
+      }
+    }
+  }, [volume]);
+
+  const unavailableMessage = useCallback(
+    () => (type === 'tv' ? `Episode ${currentEpisode} is not yet available on Lumina.` : `${title} is not yet available on Lumina.`),
+    [type, currentEpisode, title]
+  );
+
+  const transitionSource = useCallback(
+    (failedId: string, reason: 'downgrade' | 'error') => {
+      const current = sources[active];
+      const currentRank = qualityRank(current?.quality);
+      const targetLang = activeLanguageRef.current || current?.languageCode || 'en';
+
+      if (reason === 'error') {
+        failed.current.add(failedId);
+      } else {
+        downgraded.current.add(failedId);
+        hasDowngraded.current = true;
+      }
+
+      const pool = sources
+        .map((s, i) => ({
+          s,
+          i,
+          rank: qualityRank(s.quality),
+          sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
+          compatibleLang: sourceMatchesLanguage(s, targetLang),
+        }))
+        .filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
+
+      const langPool = pool.filter(x => x.compatibleLang);
+      let candidatePool = langPool;
+      if (!candidatePool.length && reason === 'error') {
+        candidatePool = pool;
+      }
+
+      let next: number | undefined;
+      if (reason === 'downgrade') {
+        const strictlyLower = candidatePool
+          .filter(x => (currentRank > 0 ? x.rank > 0 && x.rank < currentRank : false))
+          .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
+
+        if (strictlyLower.length) {
+          next = strictlyLower[0].i;
+        } else {
+          const sameOrLower = candidatePool
+            .filter(x => currentRank <= 0 || x.rank <= currentRank)
+            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
+          next = sameOrLower[0]?.i;
+        }
+      } else {
+        const ranked = [...candidatePool].sort(
+          (a, b) =>
+            Number(b.sameLang) - Number(a.sameLang) ||
+            b.rank - a.rank ||
+            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode))
+        );
+        next = ranked[0]?.i;
+      }
+
+      if (next !== undefined) {
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        lastAdaptiveSwitch.current = Date.now();
+        lowBufferSamples.current = 0;
+        healthyBufferSince.current = 0;
+        stallCount.current = 0;
+        if (qualityModeRef.current === 'manual') {
+          qualityModeRef.current = 'auto';
+          setQuality('Auto');
+        }
+        setBusy(true);
+        setActive(next);
+        return true;
+      }
+
+      if (reason === 'error') {
+        setBusy(false);
+        setErrorMessage(unavailableMessage());
+      }
+      return false;
+    },
+    [active, sources, unavailableMessage]
+  );
+
+  // Load media sources & subtitles (prioritizing English + highest -> lowest quality)
+  useEffect(() => {
+    if (!id) {
+      if (!/^tt\d+$/i.test(requestedId) || !tmdbToken) {
+        setBusy(false);
+        setErrorMessage(
+          !requestedId
+            ? 'A TMDB or IMDb media ID is required.'
+            : 'An IMDb embed requires the TMDB API Read Access Token.'
+        );
+      }
+      return;
+    }
+
+    setBusy(true);
+    setErrorMessage('');
+    setStarted(false);
+    setSources([]);
+    setSubs([]);
+    setHlsAudioTracks([]);
+    setActive(0);
+    setSubIndex(-1);
+    setQuality('Auto');
+    qualityModeRef.current = 'auto';
+    activeLanguageRef.current = 'en';
+    manualHlsAudioTrack.current = null;
+    failed.current.clear();
+    failedUrls.current.clear();
+    downgraded.current.clear();
+    hasDowngraded.current = false;
+
+    const c = new AbortController();
+    let stopped = false;
+    const wait = (ms: number) =>
+      new Promise<void>(resolve => {
+        const timer = window.setTimeout(resolve, ms);
+        c.signal.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+
+    (async () => {
+      let attempt = 0;
+      while (!c.signal.aborted && !stopped) {
+        try {
+          const raw = await loadMedia(
+            api,
+            {
+              tmdbId: id,
+              mediaType: type,
+              ...(type === 'tv' ? { season: currentSeason, episode: currentEpisode } : {}),
+              title: q.get('title') || undefined,
+              year: q.get('year') || undefined,
+            },
+            c.signal
+          );
+          if (c.signal.aborted) return;
+
+          const d = normalizePayload(raw, api);
+          const ordered = [...d.streams].sort(
+            (a, b) =>
+              Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+              qualityRank(b.quality) - qualityRank(a.quality) ||
+              Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
+          );
+
+          if (!ordered.length) {
+            setBusy(false);
+            setErrorMessage(unavailableMessage());
+            return;
+          }
+
+          failed.current.clear();
+          failedUrls.current.clear();
+          downgraded.current.clear();
+          hasDowngraded.current = false;
+          qualityModeRef.current = 'auto';
+          const initialLang = ordered[0].languageCode || 'en';
+          activeLanguageRef.current = initialLang;
+
+          setSources(ordered);
+          setActive(0);
+          setQuality('Auto');
+          setSubs(d.subtitles);
+          const enSub = findBestSubtitleIndex(d.subtitles, 'en');
+          setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(d.subtitles, initialLang));
+          return;
+        } catch {
+          if (c.signal.aborted) return;
+          attempt += 1;
+          await wait(Math.min(6000, 1000 * Math.pow(1.6, Math.min(attempt, 4))));
+        }
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      c.abort();
+    };
+  }, [id, type, currentSeason, currentEpisode, api, unavailableMessage]);
+
+  // Resolve IMDb ID -> TMDB ID
+  useEffect(() => {
+    if (!tmdbToken || !/^tt\d+$/i.test(requestedId) || id) return;
+    const c = new AbortController();
+    fetch(`${TMDB}/find/${encodeURIComponent(requestedId)}?external_source=imdb_id`, {
+      headers: { Authorization: `Bearer ${tmdbToken}`, accept: 'application/json' },
+      signal: c.signal,
+    })
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => {
+        const found = type === 'movie' ? d.movie_results?.[0]?.id : d.tv_results?.[0]?.id;
+        if (found) setResolvedId(String(found));
+        else {
+          setBusy(false);
+          setErrorMessage('We could not match that IMDb ID to a TMDB title.');
+        }
+      })
+      .catch(() => {
+        if (!c.signal.aborted) {
+          setBusy(false);
+          setErrorMessage('We could not look up that IMDb ID on TMDB.');
+        }
+      });
+    return () => c.abort();
+  }, [requestedId, id, type, tmdbToken]);
+
+  // Fetch TMDB metadata
+  useEffect(() => {
+    if (!tmdbToken || !id) return;
+    const c = new AbortController();
+    const headers = { Authorization: `Bearer ${tmdbToken}`, accept: 'application/json' };
+    const fetchMeta = (path: string) => fetch(`${TMDB}/${path}?language=en-US`, { signal: c.signal, headers });
+    const path = type === 'movie' ? 'movie/' + id : 'tv/' + id;
+
+    fetchMeta(path)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d =>
+        setMeta(m => ({
+          ...m,
+          title: type === 'movie' ? d.title || requestedTitle : d.name || requestedTitle,
+          overview: d.overview || '',
+          poster: d.poster_path ? IMAGE + d.poster_path : '',
+          backdrop: d.backdrop_path ? IMAGE + d.backdrop_path : '',
+          numberOfEpisodes: d.number_of_episodes,
+          numberOfSeasons: d.number_of_seasons,
+          year: String((type === 'movie' ? d.release_date : d.first_air_date) || '').slice(0, 4),
+          genre: (d.genres || []).slice(0, 2).map((g: any) => g.name).join(' · '),
+        }))
+      )
+      .catch(() => {});
+
+    fetchMeta(`${type === 'movie' ? 'movie' : 'tv'}/${id}/credits`)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => setMeta(m => ({ ...m, cast: (d.cast || []).slice(0, 3).map((x: any) => x.name) })))
+      .catch(() => {});
+
+    const ratingPath = type === 'movie' ? `movie/${id}/release_dates` : `tv/${id}/content_ratings`;
+    fetchMeta(ratingPath)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => {
+        const rows =
+          type === 'movie'
+            ? (d.results || []).flatMap((country: any) =>
+                (country.release_dates || []).map((release: any) => ({ ...release, iso_3166_1: country.iso_3166_1 }))
+              )
+            : d.results || [];
+        const value =
+          ['ZA', 'US'].map(code => rows.find((x: any) => x.iso_3166_1 === code && (x.certification || x.rating))).find(Boolean) ||
+          rows.find((x: any) => x.certification || x.rating);
+        if (value) setMeta(m => ({ ...m, rating: value.certification || value.rating }));
+      })
+      .catch(() => {});
+
+    if (type === 'tv') {
+      fetchMeta(`tv/${id}/season/${currentSeason}`)
+        .then(r => (r.ok ? r.json() : Promise.reject()))
+        .then(d => setMeta(m => ({ ...m, poster: d.poster_path ? IMAGE + d.poster_path : m.poster })))
+        .catch(() => {});
+      fetchMeta(`tv/${id}/season/${currentSeason}/episode/${currentEpisode}`)
+        .then(r => (r.ok ? r.json() : Promise.reject()))
+        .then(d => setMeta(m => ({ ...m, episodeTitle: d.name, episodeOverview: d.overview || '' })))
+        .catch(() => {});
+    }
+
+    return () => c.abort();
+  }, [id, type, currentSeason, currentEpisode]);
+
+  // Playback engine: HLS/MP4, smart audio track priority, CORS safe-guard, pre-buffering, and slow-network step-down
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !source) return;
+
+    if (qualityModeRef.current === 'manual') {
+      setQuality(prev => (prev.startsWith('hls:') ? prev : 'source:' + source.id));
+    } else {
+      setQuality('Auto');
+    }
+
+    hls.current?.destroy();
+    hls.current = null;
+    manualHlsAudioTrack.current = null;
+    highestHlsLevel.current = -1;
+    lowBufferSamples.current = 0;
+    stallCount.current = 0;
+    setHlsAudioTracks([]);
+    setPlaybackResolution(`Connecting (${formatQualityLabel(source.quality)}) · ${source.serverName}`);
+    setBusy(true);
+    setErrorMessage('');
+
+    const corsBlocked = corsBlockedUrls.current.has(source.url);
+    setDspStatus(corsBlocked ? 'native-fallback' : dspRef.current?.isAttachedTo(v) ? 'active' : 'pending');
+
+    let hasStarted = false;
+    let restoredPosition = false;
+    let qualityVerified = false;
+    let disposed = false;
+    let noVideoTimer: number | null = null;
+
+    const clearNoVideoTimer = () => {
+      if (noVideoTimer !== null) {
+        window.clearTimeout(noVideoTimer);
+        noVideoTimer = null;
+      }
+    };
+
+    const getBufferedAhead = () => {
+      let ahead = 0;
+      for (let i = 0; i < v.buffered.length; i++) {
+        const start = v.buffered.start(i);
+        const end = v.buffered.end(i);
+        if (v.currentTime >= start - 0.25 && v.currentTime <= end) {
+          ahead = end - v.currentTime;
+          break;
+        }
+      }
+      return ahead;
+    };
+
+    const tryFallbackOrFailover = () => {
+      if (disposed) return;
+      clearNoVideoTimer();
+
+      // CORS Safe-Guard: if crossOrigin="anonymous" caused a direct stream error,
+      // fall back cleanly to un-CORS native pass-through playback so audio never mutes or breaks.
+      if (v.getAttribute('crossorigin') === 'anonymous' && !corsBlockedUrls.current.has(source.url)) {
+        corsBlockedUrls.current.add(source.url);
+        sourceSwitchPosition.current = v.currentTime || 0;
+        setDspStatus('native-fallback');
+        if (dspRef.current?.isAttachedTo(v)) {
+          dspRef.current.destroy();
+          dspRef.current = null;
+          setVideoKey(k => k + 1);
+          return;
+        }
+        v.removeAttribute('crossorigin');
+        v.src = source.url;
+        v.load();
+        return;
+      }
+
+      failedUrls.current.add(source.url);
+      sourceSwitchPosition.current = v.currentTime || 0;
+      const nextCandidate = [source.fallbackUrl || '', ...(source.candidateUrls || [])].find(
+        u => !!u && !failedUrls.current.has(u)
+      );
+      if (nextCandidate) {
+        setSources(prev =>
+          prev.map((item, i) => (i === active ? { ...item, url: nextCandidate, fallbackUrl: '' } : item))
+        );
+        setBusy(true);
+      } else {
+        transitionSource(source.id, 'error');
+      }
+    };
+
+    const scheduleVideoTrackCheck = () => {
+      if (disposed) return;
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        clearNoVideoTimer();
+        return;
+      }
+      if (v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && noVideoTimer === null) {
+        noVideoTimer = window.setTimeout(() => {
+          noVideoTimer = null;
+          if (disposed) return;
+          if (v.videoWidth === 0 || v.videoHeight === 0) {
+            tryFallbackOrFailover();
+          }
+        }, 1800);
+      }
+    };
+
+    const updateResolution = () => {
+      if (disposed) return;
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        clearNoVideoTimer();
+        const confirmedRank = resolutionRankFromDimensions(v.videoWidth, v.videoHeight);
+        if (confirmedRank > 0) {
+          setPlaybackResolution(`${formatQualityLabel(confirmedRank)} · ${source.serverName}`);
+        }
+
+        const isMultiLevelHls = !!(hls.current && hls.current.levels.length > 1);
+        if (!isMultiLevelHls && !qualityVerified && confirmedRank > 0) {
+          qualityVerified = true;
+          const advertisedRank = qualityRank(source.quality);
+          if (advertisedRank !== confirmedRank) {
+            setSources(prev =>
+              prev.map((item, idx) => (idx === active ? { ...item, quality: confirmedRank + 'p' } : item))
+            );
+          }
+
+          if (
+            qualityModeRef.current === 'auto' &&
+            !hasDowngraded.current &&
+            confirmedRank < advertisedRank
+          ) {
+            const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+            const better = sources
+              .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+              .filter(
+                x =>
+                  x.index !== active &&
+                  !failed.current.has(x.item.id) &&
+                  !downgraded.current.has(x.item.id) &&
+                  sourceMatchesLanguage(x.item, targetLang) &&
+                  x.rank > confirmedRank
+              )
+              .sort((a, b) => b.rank - a.rank);
+
+            if (better.length) {
+              sourceSwitchPosition.current = v.currentTime || 0;
+              lastAdaptiveSwitch.current = Date.now();
+              setBusy(true);
+              setActive(better[0].index);
+            }
+          }
+        }
+      } else {
+        scheduleVideoTrackCheck();
+      }
+    };
+
+    const ready = () => {
+      if (disposed || hasStarted) return;
+      if (v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+      if (v.videoWidth === 0 || v.videoHeight === 0) {
+        scheduleVideoTrackCheck();
+        return;
+      }
+
+      if (sourceSwitchPosition.current !== null && !restoredPosition && Number.isFinite(v.duration) && v.duration > 0) {
+        try {
+          v.currentTime = Math.min(sourceSwitchPosition.current, Math.max(0, v.duration - 0.25));
+          sourceSwitchPosition.current = null;
+          restoredPosition = true;
+        } catch {
+          // Ignore seek errors before seekable range settles
+        }
+      }
+
+      const ahead = getBufferedAhead();
+      const target =
+        Number.isFinite(v.duration) && v.duration > 0
+          ? Math.min(2.5, Math.max(1.0, v.duration * 0.02))
+          : 2.0;
+      if (ahead < target && v.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) return;
+
+      hasStarted = true;
+      window.clearTimeout(slowStartupTimer);
+      window.clearTimeout(startupTimeout);
+      setDuration(v.duration || 0);
+      updateResolution();
+      void autoplay();
+    };
+
+    const slowStartupTimer = window.setTimeout(() => {
+      if (disposed || hasStarted || qualityModeRef.current !== 'auto') return;
+      const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+      const hasAlternative = sources.some(
+        (s, i) =>
+          i !== active &&
+          !failed.current.has(s.id) &&
+          !downgraded.current.has(s.id) &&
+          sourceMatchesLanguage(s, targetLang)
+      );
+      if (hasAlternative) {
+        sourceSwitchPosition.current = v.currentTime || 0;
+        transitionSource(source.id, 'error');
+      }
+    }, 22000);
+
+    const startupTimeout = window.setTimeout(() => {
+      if (!disposed && !hasStarted) tryFallbackOrFailover();
+    }, 38000);
+
+    v.addEventListener('loadedmetadata', updateResolution);
+    v.addEventListener('loadeddata', updateResolution);
+    v.addEventListener('resize', updateResolution);
+    v.addEventListener('playing', updateResolution);
+    v.addEventListener('canplay', ready);
+    v.addEventListener('canplaythrough', ready);
+    v.addEventListener('progress', ready);
+
+    const syncHlsAudioTracks = (h: Hls, autoSelectOptimal: boolean) => {
+      const tracks = h.audioTracks || [];
+      if (!tracks.length) {
+        setHlsAudioTracks([]);
+        return;
+      }
+      if (autoSelectOptimal && manualHlsAudioTrack.current === null) {
+        const optimal = selectOptimalHlsAudioTrack(
+          tracks,
+          audioCapsRef.current,
+          activeLanguageRef.current
+        );
+        if (optimal >= 0 && optimal !== h.audioTrack) {
+          h.audioTrack = optimal;
+        }
+      }
+      setHlsAudioTracks(normalizeHlsAudioTracks(tracks, h.audioTrack, audioCapsRef.current));
+    };
+
+    const useHls = isHlsUrl(source.url, source.mimeType, source.sourceType);
+    if (useHls && Hls.isSupported()) {
+      // MSE blob URLs are same-origin; clear crossOrigin so Safari/MSE never blocks attach
+      v.removeAttribute('crossorigin');
+
+      const h = new Hls({
+        enableWorker: true,
+        capLevelToPlayerSize: false,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 100_000_000,
+        abrBandWidthFactor: 0.9,
+        abrBandWidthUpFactor: 0.75,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 120 * 1000 * 1000,
+        backBufferLength: 45,
+        startFragPrefetch: true,
+        manifestLoadingTimeOut: 15000,
+        fragLoadingTimeOut: 20000,
+      });
+      hls.current = h;
+
+      const isLevelSupported = (level: { videoCodec?: string }) => {
+        if (!level.videoCodec || typeof MediaSource === 'undefined') return true;
+        try {
+          return MediaSource.isTypeSupported(`video/mp4; codecs="${level.videoCodec}"`);
+        } catch {
+          return true;
+        }
+      };
+
+      const levelRank = (level: { width?: number; height?: number }) =>
+        resolutionRankFromDimensions(level.width || 0, level.height || 0);
+
+      h.on(Hls.Events.MANIFEST_PARSED, () => {
+        const levels = h.levels || [];
+        if (levels.length) {
+          const candidates = levels.map((level, index) => ({
+            level,
+            index,
+            supported: isLevelSupported(level),
+            rank: levelRank(level),
+          }));
+          const supportedCandidates = candidates.filter(c => c.supported);
+          const pickFrom = supportedCandidates.length ? supportedCandidates : candidates;
+          const highestEntry = pickFrom.reduce((best, cur) => {
+            if (cur.rank !== best.rank) return cur.rank > best.rank ? cur : best;
+            if ((cur.level.height || 0) !== (best.level.height || 0)) {
+              return (cur.level.height || 0) > (best.level.height || 0) ? cur : best;
+            }
+            return (cur.level.bitrate || 0) > (best.level.bitrate || 0) ? cur : best;
+          }, pickFrom[0]);
+
+          const highest = highestEntry.index;
+          highestHlsLevel.current = highest;
+          h.startLevel = highest;
+          h.currentLevel = highest;
+          h.nextLevel = highest;
+          h.loadLevel = highest;
+
+          const topRank = highestEntry.rank;
+          if (topRank > 0) {
+            const advertisedRank = qualityRank(source.quality);
+            if (advertisedRank !== topRank) {
+              setSources(prev =>
+                prev.map((item, idx) => (idx === active ? { ...item, quality: topRank + 'p' } : item))
+              );
+            }
+            setPlaybackResolution(`Buffering ${formatQualityLabel(topRank)} · ${source.serverName}`);
+
+            if (
+              qualityModeRef.current === 'auto' &&
+              !hasDowngraded.current &&
+              topRank < advertisedRank
+            ) {
+              const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+              const better = sources
+                .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+                .filter(
+                  x =>
+                    x.index !== active &&
+                    !failed.current.has(x.item.id) &&
+                    !downgraded.current.has(x.item.id) &&
+                    sourceMatchesLanguage(x.item, targetLang) &&
+                    x.rank > topRank
+                )
+                .sort((a, b) => b.rank - a.rank);
+
+              if (better.length) {
+                sourceSwitchPosition.current = v.currentTime || 0;
+                lastAdaptiveSwitch.current = Date.now();
+                setBusy(true);
+                setActive(better[0].index);
+                return;
+              }
+            }
+          }
+        }
+        syncHlsAudioTracks(h, true);
+      });
+
+      h.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => syncHlsAudioTracks(h, true));
+      h.on(Hls.Events.AUDIO_TRACK_SWITCHED, () => syncHlsAudioTracks(h, false));
+
+      h.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+        const lvl = h.levels?.[data.level];
+        if (lvl) {
+          const lvlRank = levelRank(lvl);
+          if (lvlRank > 0 && v.videoWidth === 0) {
+            setPlaybackResolution(`Buffering ${formatQualityLabel(lvlRank)} · ${source.serverName}`);
+          }
+        }
+        updateResolution();
+      });
+      h.on(Hls.Events.FRAG_CHANGED, updateResolution);
+      h.on(Hls.Events.FRAG_BUFFERED, ready);
+      h.on(Hls.Events.ERROR, (_, d) => {
+        if (disposed) return;
+        if (d.fatal) {
+          tryFallbackOrFailover();
+          return;
+        }
+        if (
+          qualityModeRef.current === 'auto' &&
+          (d.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
+            d.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT ||
+            d.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+            d.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+            d.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR)
+        ) {
+          const now = Date.now();
+          if (now - lastAdaptiveSwitch.current >= 5000) {
+            if (h.levels.length > 1) {
+              const cur = h.currentLevel >= 0 ? h.currentLevel : h.loadLevel;
+              if (cur > 0) {
+                h.currentLevel = cur - 1;
+                lastAdaptiveSwitch.current = now;
+              }
+            }
+          }
+        }
+      });
+
+      h.loadSource(source.url);
+      h.attachMedia(v);
+    } else {
+      if (!corsBlocked) {
+        v.crossOrigin = 'anonymous';
+      } else {
+        v.removeAttribute('crossorigin');
+      }
+      v.preload = 'auto';
+      v.src = source.url;
+      v.onerror = tryFallbackOrFailover;
+      v.load();
+    }
+
+    return () => {
+      disposed = true;
+      clearNoVideoTimer();
+      window.clearTimeout(slowStartupTimer);
+      window.clearTimeout(startupTimeout);
+      hls.current?.destroy();
+      hls.current = null;
+      v.removeEventListener('canplay', ready);
+      v.removeEventListener('canplaythrough', ready);
+      v.removeEventListener('progress', ready);
+      v.removeEventListener('loadedmetadata', updateResolution);
+      v.removeEventListener('loadeddata', updateResolution);
+      v.removeEventListener('resize', updateResolution);
+      v.removeEventListener('playing', updateResolution);
+      v.onerror = null;
+    };
+  }, [active, source?.url, videoKey, transitionSource, autoplay]);
+
+  // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const v = video.current;
+      if (!v || busy || !started || !playing || !source) return;
+      if (qualityModeRef.current !== 'auto') return;
+
+      const now = Date.now();
+      if (now - lastAdaptiveSwitch.current < 10000) return;
+
+      let ahead = 0;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.currentTime >= v.buffered.start(i) - 0.25 && v.currentTime <= v.buffered.end(i)) {
+          ahead = v.buffered.end(i) - v.currentTime;
+          break;
+        }
+      }
+
+      if (ahead < 2.5 || v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+        lowBufferSamples.current += 1;
+        healthyBufferSince.current = 0;
+        if (lowBufferSamples.current >= 2) {
+          lowBufferSamples.current = 0;
+          const engine = hls.current;
+          if (engine && engine.levels.length > 1) {
+            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            if (current > 0) {
+              engine.currentLevel = current - 1;
+              lastAdaptiveSwitch.current = now;
+              return;
+            }
+          }
+          transitionSource(source.id, 'downgrade');
+        }
+        return;
+      }
+
+      lowBufferSamples.current = 0;
+
+      if (ahead >= 25) {
+        if (!healthyBufferSince.current) healthyBufferSince.current = now;
+        if (now - healthyBufferSince.current >= 45000) {
+          const engine = hls.current;
+          if (engine && engine.levels.length > 1) {
+            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            if (current < highestHlsLevel.current) {
+              engine.currentLevel = current + 1;
+              lastAdaptiveSwitch.current = now;
+            }
+            healthyBufferSince.current = 0;
+            return;
+          }
+
+          const currentRank = qualityRank(source.quality);
+          const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+          const upgrades = sources
+            .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
+            .filter(
+              x =>
+                x.i !== active &&
+                !failed.current.has(x.s.id) &&
+                !downgraded.current.has(x.s.id) &&
+                sourceMatchesLanguage(x.s, targetLang) &&
+                x.rank > currentRank
+            )
+            .sort((a, b) => a.rank - b.rank);
+
+          if (upgrades.length) {
+            sourceSwitchPosition.current = v.currentTime;
+            lastAdaptiveSwitch.current = now;
+            healthyBufferSince.current = 0;
+            setBusy(true);
+            setActive(upgrades[0].i);
+          } else {
+            healthyBufferSince.current = 0;
+          }
+        }
+      } else {
+        healthyBufferSince.current = 0;
+      }
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [active, busy, started, playing, source, sources, transitionSource]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.loading-exit')?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [busy, active]);
+
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    v.volume = volume;
+    v.playbackRate = speed;
+    if (mutedFallback.current && !v.paused) {
+      v.muted = false;
+      mutedFallback.current = false;
+    }
+  }, [volume, speed]);
+
+  // Subtitle loader: handles VTT and SRT (including proxy-encoded SRT URLs with fallback)
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    v.querySelectorAll('track').forEach(t => t.remove());
+    if (subIndex < 0 || !subs[subIndex]) return;
+
+    let obj: string | undefined;
+    let stop = false;
+    const s = subs[subIndex];
+
+    const loadSubtitleText = async (url: string) => {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.text();
+    };
+
+    (async () => {
+      let src = s.url;
+      if (isSrtSubtitle(s)) {
+        let raw: string;
+        try {
+          raw = await loadSubtitleText(src);
+        } catch {
+          if (s.fallbackUrl) {
+            raw = await loadSubtitleText(s.fallbackUrl);
+          } else {
+            throw new Error('Failed to load SRT subtitle');
+          }
+        }
+        obj = URL.createObjectURL(new Blob([convertSrtToVtt(raw)], { type: 'text/vtt' }));
+        src = obj;
+      }
+      if (stop) return;
+      const t = document.createElement('track');
+      t.kind = 'subtitles';
+      t.label = s.label || languageDisplayName(s.languageCode);
+      t.srclang = (s.languageCode || 'en').slice(0, 2);
+      t.src = src;
+      t.default = true;
+      v.appendChild(t);
+      t.track.mode = 'showing';
+    })().catch(() => {});
+
+    return () => {
+      stop = true;
+      if (obj) URL.revokeObjectURL(obj);
+    };
+  }, [subs, subIndex]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setSlowMessage(true), 8000);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const unlock = useCallback(() => {
+    if (video.current && mutedFallback.current) {
+      video.current.muted = false;
+      mutedFallback.current = false;
+    }
+    ensureDspEngaged();
+  }, [ensureDspEngaged]);
+
+  const togglePlay = () => {
+    unlock();
+    if (video.current?.paused) void video.current.play();
+    else video.current?.pause();
+  };
+
+  const seek = (n: number) => {
+    if (video.current) {
+      video.current.currentTime = Math.max(0, Math.min(video.current.duration || Infinity, video.current.currentTime + n));
+    }
+  };
+
+  const changeLanguage = useCallback(
+    (rawCode: string) => {
+      const code = normalizeLanguageCode(rawCode);
+      if (code === 'und') return;
+      activeLanguageRef.current = code;
+      qualityModeRef.current = 'auto';
+      hasDowngraded.current = false;
+      downgraded.current.clear();
+
+      const candidates = sources
+        .map((s, i) => ({
+          s,
+          i,
+          exact: normalizeLanguageCode(s.languageCode) === code,
+          rank: qualityRank(s.quality),
+        }))
+        .filter(x => (x.exact || sourceMatchesLanguage(x.s, code)) && !failed.current.has(x.s.id))
+        .sort((a, b) => Number(b.exact) - Number(a.exact) || b.rank - a.rank);
+
+      const bestIdx = candidates[0]?.i;
+      if (bestIdx !== undefined && bestIdx !== active) {
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        lastAdaptiveSwitch.current = Date.now();
+        setBusy(true);
+        setQuality('Auto');
+        setActive(bestIdx);
+      } else {
+        setQuality('Auto');
+        if (hls.current?.audioTracks?.length) {
+          const optimal = selectOptimalHlsAudioTrack(hls.current.audioTracks, audioCapsRef.current, code);
+          if (optimal >= 0) {
+            manualHlsAudioTrack.current = null;
+            hls.current.audioTrack = optimal;
+          }
+        }
+      }
+
+      setSubIndex(findBestSubtitleIndex(subs, code));
+    },
+    [sources, subs, active]
+  );
+
+  const selectHlsAudioTrack = (index: number) => {
+    unlock();
+    const h = hls.current;
+    if (!h || !h.audioTracks?.[index]) return;
+    manualHlsAudioTrack.current = index;
+    h.audioTrack = index;
+    setHlsAudioTracks(normalizeHlsAudioTracks(h.audioTracks, index, audioCapsRef.current));
+    setActiveDockMenu(null);
+  };
+
+  const selectAudioProfile = (profile: AudioProfileId) => {
+    setAudioProfile(profile);
+    ensureDspEngaged(profile);
+    setActiveDockMenu(null);
+  };
+
+  const exit = () => {
+    window.parent.postMessage({ type: 'LUMINA_PLAYER_EXIT' }, PARENT_ORIGIN);
+    window.dispatchEvent(new CustomEvent('lumina-player-exit'));
+  };
+
+  const addToWatchlist = async () => {
+    if (watchlistInFlight.current || watchlistState === 'added') return;
+    watchlistInFlight.current = true;
+    const detail = {
+      type,
+      id,
+      tmdbId: id,
+      mediaType: type,
+      season: type === 'tv' ? currentSeason : undefined,
+      episode: type === 'tv' ? currentEpisode : undefined,
+      title,
+      poster: meta.poster,
+      overview: summary,
+      addedAt: new Date().toISOString(),
+    };
+    try {
+      if (!watchlistConfig?.url || !watchlistConfig.token) {
+        setWatchlistState('idle');
+        return;
+      }
+      if (!id) throw new Error('A TMDB media ID is required to add this title to the watchlist.');
+      setWatchlistState('adding');
+      const payload = {
+        platform_id: watchlistConfig.platformId ?? null,
+        tmdb_id: Number(id) || id,
+        media_type: type,
+      };
+      const response = await fetch(watchlistConfig.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${watchlistConfig.token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(`Watchlist API returned ${response.status}`);
+      setWatchlistState('added');
+      window.parent.postMessage({ type: 'LUMINA_WATCHLIST_RESULT', data: { success: true, media: detail } }, PARENT_ORIGIN);
+    } catch (error) {
+      setWatchlistState('error');
+      window.parent.postMessage(
+        {
+          type: 'LUMINA_WATCHLIST_RESULT',
+          data: { success: false, error: error instanceof Error ? error.message : 'Request failed', media: detail },
+        },
+        PARENT_ORIGIN
+      );
+    } finally {
+      watchlistInFlight.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const move = (d: number) => {
+      const els = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '.loading-exit,.paused-experience button,.paused-experience select,.next-episode,.control-dock button,.menu button,.menu select'
+        )
+      ).filter(e => e.offsetParent !== null);
+      if (!els.length) return;
+      const i = els.indexOf(document.activeElement as HTMLElement);
+      els[(i + d + els.length) % els.length].focus();
+      els[(i + d + els.length) % els.length].scrollIntoView({ block: 'nearest' });
+    };
+
+    const key = (e: KeyboardEvent) => {
+      unlock();
+      const el = e.target as HTMLElement | null;
+      const inMenu = !!el?.closest('.menu');
+      const inControls = !!el?.closest('.control-dock');
+      const inPausedAction = !!el?.closest('.paused-experience');
+      const inNext = !!el?.closest('.next-episode');
+      const inLoading = !!el?.closest('.loading-exit');
+
+      if (e.key === 'Escape' && activeDockMenu) {
+        e.preventDefault();
+        setActiveDockMenu(null);
+        return;
+      }
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (!inControls && !inMenu && !inPausedAction && !inNext && !inLoading) {
+          e.preventDefault();
+          togglePlay();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (!inControls && !inMenu && !inPausedAction && !inNext && !inLoading) {
+          e.preventDefault();
+          setControlsVisible(true);
+          window.requestAnimationFrame(() => {
+            const target = busy
+              ? document.querySelector<HTMLButtonElement>('.loading-exit')
+              : !playing && started
+                ? document.querySelector<HTMLButtonElement>('.paused-actions button')
+                : document.querySelector<HTMLButtonElement>('.next-episode') ||
+                  document.querySelector<HTMLButtonElement>('.control-dock button');
+            target?.focus();
+          });
+        } else if (inLoading || inMenu || inPausedAction || inNext) {
+          e.preventDefault();
+          move(e.key === 'ArrowDown' ? 1 : -1);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          document.querySelector<HTMLElement>('.menu button,.menu select')?.focus();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (inMenu || inControls || inPausedAction || inNext || inLoading) {
+          e.preventDefault();
+          move(e.key === 'ArrowRight' ? 1 : -1);
+        } else {
+          e.preventDefault();
+          seek(e.key === 'ArrowRight' ? 10 : -10);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [sources, active, activeDockMenu, playing, started, busy, unlock]);
+
+  useEffect(() => {
+    nextStarted.current = false;
+    nextPromptShown.current = false;
+  }, [currentSeason, currentEpisode]);
+
+  const loadEpisode = (target: { season: number; episode: number; name?: string } | null) => {
+    if (!target) return;
+    sourceSwitchPosition.current = null;
+    nextStarted.current = true;
+    setNextVisible(false);
+    setNextEpisode(null);
+    setCurrentSeason(target.season);
+    setCurrentEpisode(target.episode);
+    setMeta(m => ({ ...m, episodeTitle: target.name || '', episodeOverview: '' }));
+    setSources([]);
+    setHlsAudioTracks([]);
+    setActive(0);
+    setBusy(true);
+    setStarted(false);
+    setPlaying(false);
+    setClock(0);
+    setDuration(0);
+    setPreviousEpisode(null);
+  };
+
+  const advanceEpisode = () => {
+    if (!nextEpisode || nextStarted.current) return;
+    loadEpisode(nextEpisode);
+  };
+
+  useEffect(() => {
+    if (started && !busy && !playing) {
+      setOverlayMounted(true);
+      return;
+    }
+    if (playing) {
+      const timer = window.setTimeout(() => setOverlayMounted(false), 360);
+      return () => window.clearTimeout(timer);
+    }
+  }, [started, busy, playing]);
+
+  useEffect(() => {
+    const receiveConfig = (event: MessageEvent) => {
+      if (
+        event.source !== window.parent ||
+        (PARENT_ORIGIN !== '*' && event.origin !== PARENT_ORIGIN) ||
+        !event.data ||
+        event.data.type !== 'LUMINA_CONFIG'
+      ) {
+        return;
+      }
+      const data = event.data.data || {};
+      const bearer = data.bearerToken || data.authToken || data.token;
+      const platform = data.platformId ?? data.platform_id ?? null;
+      if (typeof bearer === 'string' && bearer.trim()) {
+        setEmbedAuth({
+          token: bearer.trim(),
+          platformId: typeof platform === 'string' && platform.trim() ? platform.trim() : null,
+        });
+      }
+      const config = data.watchlist;
+      if (
+        config &&
+        typeof config.url === 'string' &&
+        typeof config.token === 'string' &&
+        (config.platformId === null ||
+          config.platform_id === null ||
+          typeof (config.platformId || config.platform_id) === 'string')
+      ) {
+        setWatchlistConfig({
+          url: config.url,
+          token: config.token,
+          platformId: config.platformId || config.platform_id || null,
+        });
+      }
+    };
+
+    window.addEventListener('message', receiveConfig);
+    return () => window.removeEventListener('message', receiveConfig);
+  }, []);
+
+  useEffect(() => {
+    if (!controlsVisible && !activeDockMenu) {
+      if (menuTimeout.current !== null) window.clearTimeout(menuTimeout.current);
+      menuTimeout.current = null;
+      return;
+    }
+    const hide = () => {
+      setActiveDockMenu(null);
+      setControlsVisible(false);
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      menuTimeout.current = null;
+    };
+    const reset = () => {
+      if (menuTimeout.current !== null) window.clearTimeout(menuTimeout.current);
+      menuTimeout.current = window.setTimeout(hide, 4000);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' '].includes(event.key)) reset();
+    };
+    reset();
+    window.addEventListener('pointerdown', reset, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('focusin', reset, true);
+    window.addEventListener('wheel', reset, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', reset, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('focusin', reset, true);
+      window.removeEventListener('wheel', reset);
+      if (menuTimeout.current !== null) window.clearTimeout(menuTimeout.current);
+    };
+  }, [controlsVisible, activeDockMenu]);
+
+  // Close popover when clicking outside .menu or .control-dock
+  useEffect(() => {
+    if (!activeDockMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('.menu') && !target?.closest('.control-dock')) {
+        setActiveDockMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [activeDockMenu]);
+
+  const postPlayerEvent = useCallback(
+    (event: string) => {
+      const v = video.current;
+      if (!v) return;
+      window.parent.postMessage(
+        {
+          type: 'PLAYER_EVENT',
+          data: {
+            event,
+            currentTime: v.currentTime || 0,
+            duration: Number.isFinite(v.duration) ? v.duration : 0,
+            tmdbId: Number(id) || id,
+            mediaType: type,
+            ...(type === 'tv' ? { season: currentSeason, episode: currentEpisode } : {}),
+          },
+        },
+        PARENT_ORIGIN
+      );
+    },
+    [id, currentSeason, currentEpisode]
+  );
+
+  // TV next/previous episode lookup
+  useEffect(() => {
+    if (type !== 'tv' || !tmdbToken || !id) return;
+    const c = new AbortController();
+    const headers = { Authorization: `Bearer ${tmdbToken}`, accept: 'application/json' };
+    const get = (p: string) => fetch(`${TMDB}/${p}?language=en-US`, { headers, signal: c.signal }).then(r => (r.ok ? r.json() : Promise.reject()));
+
+    (async () => {
+      try {
+        const show = await get(`tv/${id}`);
+        const seasons = (show.seasons || [])
+          .filter((x: any) => x.season_number > 0 && x.episode_count > 0)
+          .sort((a: any, b: any) => a.season_number - b.season_number);
+        const current = await get(`tv/${id}/season/${currentSeason}`);
+        const episodes = (current.episodes || [])
+          .filter((x: any) => x.episode_number > 0)
+          .sort((a: any, b: any) => a.episode_number - b.episode_number);
+        const later = episodes.find((x: any) => x.episode_number > currentEpisode);
+        const earlier = [...episodes].reverse().find((x: any) => x.episode_number < currentEpisode);
+
+        if (later) {
+          setNextEpisode({ season: currentSeason, episode: later.episode_number, name: later.name });
+        } else {
+          const following = seasons.find((x: any) => x.season_number > currentSeason);
+          if (following) {
+            const next = await get(`tv/${id}/season/${following.season_number}`);
+            const first = (next.episodes || [])
+              .filter((x: any) => x.episode_number > 0)
+              .sort((a: any, b: any) => a.episode_number - b.episode_number)[0];
+            setNextEpisode(first ? { season: following.season_number, episode: first.episode_number, name: first.name } : null);
+          } else {
+            setNextEpisode(null);
+          }
+        }
+
+        if (earlier) {
+          setPreviousEpisode({ season: currentSeason, episode: earlier.episode_number, name: earlier.name });
+        } else {
+          const prior = [...seasons].reverse().find((x: any) => x.season_number < currentSeason);
+          if (prior) {
+            const prevSeason = await get(`tv/${id}/season/${prior.season_number}`);
+            const last = (prevSeason.episodes || [])
+              .filter((x: any) => x.episode_number > 0)
+              .sort((a: any, b: any) => b.episode_number - a.episode_number)[0];
+            setPreviousEpisode(last ? { season: prior.season_number, episode: last.episode_number, name: last.name } : null);
+          } else {
+            setPreviousEpisode(null);
+          }
+        }
+      } catch {
+        setNextEpisode(null);
+        setPreviousEpisode(null);
+      }
+    })();
+
+    return () => c.abort();
+  }, [id, currentSeason, currentEpisode]);
+
+  useEffect(() => {
+    if (!nextVisible) return;
+    const timer = window.setInterval(
+      () =>
+        setNextSeconds(v => {
+          if (v <= 1) {
+            window.clearInterval(timer);
+            setNextVisible(false);
+            return 0;
+          }
+          return v - 1;
+        }),
+      1000
+    );
+    return () => window.clearInterval(timer);
+  }, [nextVisible, nextEpisode]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const v = video.current;
+      if (!v || !Number.isFinite(v.duration) || v.duration <= 0 || v.currentTime <= 0) return;
+      const progress = { watched: v.currentTime, duration: v.duration };
+      const now = Date.now();
+      const base = {
+        id: Number(id) || id,
+        type,
+        title,
+        poster_path: meta.poster ? meta.poster.replace(IMAGE, '') : null,
+        backdrop_path: meta.backdrop ? meta.backdrop.replace(IMAGE, '') : null,
+        progress,
+        last_updated: now,
+      };
+      const episodeKey = `s${currentSeason}e${currentEpisode}`;
+      const episodeData = { season: String(currentSeason), episode: String(currentEpisode), progress, last_updated: now };
+      if (type === 'tv') episodeProgress.current[episodeKey] = episodeData;
+      const data =
+        type === 'tv'
+          ? {
+              ...base,
+              number_of_episodes: meta.numberOfEpisodes,
+              number_of_seasons: meta.numberOfSeasons,
+              last_season_watched: String(currentSeason),
+              last_episode_watched: String(currentEpisode),
+              show_progress: { ...episodeProgress.current },
+            }
+          : base;
+      window.parent.postMessage({ type: 'MEDIA_DATA', data }, PARENT_ORIGIN);
+      postPlayerEvent('timeupdate');
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [id, title, meta.poster, meta.backdrop, meta.numberOfEpisodes, meta.numberOfSeasons, currentSeason, currentEpisode, postPlayerEvent]);
+
+  const fmt = (n: number) =>
+    Number.isFinite(n) ? Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0') : '0:00';
+
+  const handleQualitySelect = (value: string) => {
+    if (value === 'Auto') {
+      qualityModeRef.current = 'auto';
+      hasDowngraded.current = false;
+      downgraded.current.clear();
+      setQuality('Auto');
+
+      const targetLang = activeLanguageRef.current || source?.languageCode || 'en';
+      const highestForLang = sources
+        .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
+        .filter(x => sourceMatchesLanguage(x.s, targetLang) && !failed.current.has(x.s.id))
+        .sort((a, b) => b.rank - a.rank)[0]?.i;
+
+      if (highestForLang !== undefined && highestForLang !== active) {
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        setBusy(true);
+        setActive(highestForLang);
+      } else if (hls.current && highestHlsLevel.current >= 0) {
+        hls.current.currentLevel = highestHlsLevel.current;
+        hls.current.nextLevel = highestHlsLevel.current;
+        hls.current.loadLevel = highestHlsLevel.current;
+      }
+      return;
+    }
+
+    if (value.startsWith('hls:')) {
+      qualityModeRef.current = 'manual';
+      setQuality(value);
+      const lvlIndex = Number(value.slice(4));
+      if (hls.current) {
+        hls.current.currentLevel = lvlIndex;
+        hls.current.nextLevel = lvlIndex;
+        hls.current.loadLevel = lvlIndex;
+      }
+      return;
+    }
+
+    if (value.startsWith('source:')) {
+      const targetId = value.slice(7);
+      const index = sources.findIndex(x => x.id === targetId);
+      if (index < 0) return;
+
+      const targetSource = sources[index];
+      failed.current.delete(targetId);
+      downgraded.current.delete(targetId);
+      hasDowngraded.current = false;
+      failedUrls.current.delete(targetSource.url);
+      (targetSource.candidateUrls || []).forEach(u => failedUrls.current.delete(u));
+      if (targetSource.fallbackUrl) failedUrls.current.delete(targetSource.fallbackUrl);
+
+      qualityModeRef.current = 'manual';
+      setQuality(value);
+      setErrorMessage('');
+      activeLanguageRef.current = targetSource.languageCode || activeLanguageRef.current;
+
+      if (index !== active) {
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        setBusy(true);
+        setActive(index);
+      } else if (hls.current && highestHlsLevel.current >= 0) {
+        hls.current.currentLevel = highestHlsLevel.current;
+        hls.current.nextLevel = highestHlsLevel.current;
+        hls.current.loadLevel = highestHlsLevel.current;
+      } else {
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        setBusy(true);
+        setVideoKey(k => k + 1);
+      }
+    }
+  };
+
+  const activeHlsTrack = hlsAudioTracks.find(t => t.active);
+  const channelText = activeHlsTrack
+    ? activeHlsTrack.channelLabel
+    : formatChannelLabel(audioCapsRef.current.maxChannels > 2 ? 2 : 2);
+  const activeProfileMeta = AUDIO_PROFILES.find(p => p.id === audioProfile) || AUDIO_PROFILES[0];
+  const audioModeBadge =
+    dspStatus === 'native-fallback'
+      ? `${channelText} · Native`
+      : `${channelText} · ${activeProfileMeta.shortLabel}`;
+
+  void previousEpisode;
+
+  return (
+    <main
+      className="player-shell"
+      style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }}
+      onPointerDown={unlock}
+      onPointerMove={() => {
+        if (!controlsVisible) setControlsVisible(true);
+      }}
+    >
+      <video
+        key={videoKey}
+        ref={video}
+        className="video"
+        playsInline
+        autoPlay
+        preload="auto"
+        onTimeUpdate={() => {
+          const v = video.current;
+          if (!v) return;
+          setClock(v.currentTime || 0);
+          if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
+            lastTelemetryPosition.current = v.currentTime;
+            void telemetryRef.current.send('timeupdate', {
+              position: v.currentTime,
+              duration: v.duration || 0,
+              season: type === 'tv' ? currentSeason : null,
+              episode: type === 'tv' ? currentEpisode : null,
+            });
+          }
+          if (
+            type === 'tv' &&
+            nextEpisode &&
+            !nextStarted.current &&
+            !nextPromptShown.current &&
+            v.duration > 0 &&
+            v.duration - v.currentTime <= 45
+          ) {
+            nextPromptShown.current = true;
+            setNextVisible(true);
+            setNextSeconds(15);
+          }
+        }}
+        onDurationChange={() => setDuration(video.current?.duration || 0)}
+        onPlay={() => {
+          setPlaying(true);
+          lastTelemetryPosition.current = video.current?.currentTime || 0;
+          if (telemetryRef.current) {
+            void telemetryRef.current.send('play', {
+              position: video.current?.currentTime || 0,
+              duration: video.current?.duration || 0,
+              season: type === 'tv' ? currentSeason : null,
+              episode: type === 'tv' ? currentEpisode : null,
+            });
+          }
+          postPlayerEvent('play');
+        }}
+        onPlaying={() => {
+          stallCount.current = 0;
+          setBusy(false);
+          setStarted(true);
+          setPlaying(true);
+        }}
+        onWaiting={() => {
+          if (started && !busy && qualityModeRef.current === 'auto') {
+            stallCount.current += 1;
+            if (stallCount.current >= 2) {
+              stallCount.current = 0;
+              const engine = hls.current;
+              if (engine && engine.levels.length > 1) {
+                const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+                if (current > 0) {
+                  engine.currentLevel = current - 1;
+                  lastAdaptiveSwitch.current = Date.now();
+                  return;
+                }
+              }
+              if (source) transitionSource(source.id, 'downgrade');
+            }
+          }
+        }}
+        onPause={() => {
+          setPlaying(false);
+          setControlsVisible(true);
+          if (telemetryRef.current) {
+            void telemetryRef.current.send('pause', {
+              position: video.current?.currentTime || 0,
+              duration: video.current?.duration || 0,
+              season: type === 'tv' ? currentSeason : null,
+              episode: type === 'tv' ? currentEpisode : null,
+            });
+          }
+          postPlayerEvent('pause');
+        }}
+        onSeeked={() => {
+          const v = video.current;
+          if (v) {
+            lastTelemetryPosition.current = v.currentTime;
+            if (telemetryRef.current) {
+              void telemetryRef.current.send('seeked', {
+                position: v.currentTime,
+                duration: v.duration || 0,
+                season: type === 'tv' ? currentSeason : null,
+                episode: type === 'tv' ? currentEpisode : null,
+              });
+            }
+          }
+          postPlayerEvent('seeked');
+        }}
+        onEnded={() => {
+          const v = video.current;
+          if (telemetryRef.current) {
+            void telemetryRef.current.send('ended', {
+              position: v?.currentTime || 0,
+              duration: v?.duration || 0,
+              season: type === 'tv' ? currentSeason : null,
+              episode: type === 'tv' ? currentEpisode : null,
+            });
+          }
+          postPlayerEvent('ended');
+          if (type === 'tv' && nextEpisode && !nextStarted.current) advanceEpisode();
+        }}
+        onClick={togglePlay}
+      />
+
+      <div className={started && playing && !controlsVisible && !nextVisible ? 'shade shade-clear' : 'shade'} />
+
+      {!started && !errorMessage && (
+        <div className="preplay">
+          {meta.poster && <img className="poster" src={meta.poster} alt="" />}
+          <div className="preplay-copy">
+            <span className="eyebrow">
+              {type === 'tv' ? `SEASON ${currentSeason} · EPISODE ${currentEpisode}` : 'NOW PLAYING'}
+            </span>
+            <h1>
+              {title}
+              {type === 'tv' && meta.episodeTitle && <small>{meta.episodeTitle}</small>}
+            </h1>
+            <p>{summary || 'Your entertainment is getting ready.'}</p>
+          </div>
+        </div>
+      )}
+
+      {overlayMounted && started && !busy && (
+        <div className={'paused-overlay ' + (playing ? 'is-leaving' : '')}>
+          <PausedExperience
+            type={type}
+            title={title}
+            platform={brand}
+            year={meta.year || ''}
+            genre={meta.genre || ''}
+            rating={meta.rating || ''}
+            seasons={meta.numberOfSeasons}
+            totalEpisodes={meta.numberOfEpisodes}
+            overview={type === 'tv' ? meta.overview : summary}
+            cast={meta.cast || []}
+            poster={meta.poster}
+            tmdbId={id}
+            season={currentSeason}
+            episode={currentEpisode}
+            tmdbToken={tmdbToken}
+            sources={sources}
+            subtitles={subs}
+            activeSource={active}
+            activeSubtitle={subIndex}
+            quality={quality}
+            playbackResolution={playbackResolution}
+            hlsLevels={(hls.current?.levels || []).map((l, i) => ({ width: l.width, height: l.height, index: i }))}
+            watchlistAvailable={!!watchlistConfig}
+            watchlistState={watchlistState}
+            onWatchlist={addToWatchlist}
+            onResume={togglePlay}
+            onQuality={handleQualitySelect}
+            onLanguage={changeLanguage}
+            onSubtitle={setSubIndex}
+            onEpisode={ep => loadEpisode({ season: ep.season_number, episode: ep.episode_number, name: ep.name })}
+          />
+        </div>
+      )}
+
+      {!busy && !errorMessage && controlsVisible && (
+        <header className="topbar">
+          <div className="brand">
+            <span className={brand === 'Disney' ? 'brand-mark disney-mark' : 'brand-mark'}>{brandMark}</span>
+            {brand}
+          </div>
+          <div className="media-title">{title}</div>
+        </header>
+      )}
+
+      {busy && (
+        <div className="center-state loading-state">
+          <LoaderCircle className="spin" size={38} />
+          <span>{slowMessage ? 'Still preparing playback…' : 'Preparing your experience'}</span>
+          <button className="loading-exit" onClick={exit}>
+            <LogOut size={17} /> Exit
+          </button>
+        </div>
+      )}
+
+      {errorMessage && !busy && (
+        <div className="center-state error">
+          <span>{errorMessage}</span>
+          <button className="loading-exit" onClick={exit}>
+            <LogOut size={17} /> Exit
+          </button>
+        </div>
+      )}
+
+      {nextVisible && nextEpisode && (
+        <button className="next-episode" onClick={advanceEpisode}>
+          <span>Next Episode</span>
+          <small>
+            S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s
+          </small>
+          <i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} />
+        </button>
+      )}
+
+      {!busy && activeDockMenu === 'sound' && (
+        <div className="menu sound-menu" role="dialog" aria-label="Sound Type">
+          <h3>Sound Type</h3>
+          <div className="language-list">
+            {hlsAudioTracks.length > 0 ? (
+              hlsAudioTracks.map(track => (
+                <button
+                  key={`${track.index}-${track.name}`}
+                  type="button"
+                  className={track.active ? 'selected' : ''}
+                  onClick={() => selectHlsAudioTrack(track.index)}
+                >
+                  <span className="dock-menu-copy">
+                    <strong>
+                      {track.lang ? languageDisplayName(track.lang) : track.name} · {track.channelLabel}
+                    </strong>
+                    <small>
+                      {track.name} · {track.codec.toUpperCase()}
+                      {track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}
+                      {!track.supported ? ' · Device unsupported' : ''}
+                    </small>
+                  </span>
+                  {track.active && <Check size={16} />}
+                </button>
+              ))
+            ) : (
+              <div className="dock-menu-empty">
+                {source
+                  ? `${languageDisplayName(source.languageCode)} · ${channelText} default stream audio`
+                  : 'Default stream audio active'}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!busy && activeDockMenu === 'audioMode' && (
+        <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode">
+          <h3>Audio Mode</h3>
+          <div className="language-list">
+            {AUDIO_PROFILES.map(profile => {
+              const selected = audioProfile === profile.id;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  className={selected ? 'selected' : ''}
+                  onClick={() => selectAudioProfile(profile.id)}
+                >
+                  <span className="dock-menu-copy">
+                    <strong>{profile.label}</strong>
+                    <small>{profile.description}</small>
+                  </span>
+                  {selected && <Check size={16} />}
+                </button>
+              );
+            })}
+          </div>
+          {dspStatus === 'native-fallback' && (
+            <p className="dock-menu-note">Native pass-through active (stream restricts CORS DSP).</p>
+          )}
+        </div>
+      )}
+
+      {!busy && (
+        <div className={'control-dock ' + (controlsVisible || activeDockMenu ? 'visible' : '')}>
+          <div className="timeline">
+            <span>{fmt(clock)}</span>
+            <input
+              aria-label="Seek"
+              type="range"
+              min="0"
+              max={duration || 100}
+              value={Math.min(clock, duration || 100)}
+              onChange={e => {
+                if (video.current) video.current.currentTime = Number(e.target.value);
+              }}
+            />
+            <span>{fmt(duration)}</span>
+          </div>
+          <div className="control-row">
+            <div className="control-group">
+              <button aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
+                {playing ? <Pause /> : <Play />}
+              </button>
+              <button aria-label="Volume down" onClick={() => setVolume(v => Math.max(0, +(v - 0.1).toFixed(2)))}>
+                <VolumeX />
+              </button>
+              <button
+                aria-label="Sound type and audio tracks"
+                aria-expanded={activeDockMenu === 'sound'}
+                className={activeDockMenu === 'sound' ? 'dock-active' : ''}
+                onClick={() => {
+                  unlock();
+                  setActiveDockMenu(prev => (prev === 'sound' ? null : 'sound'));
+                }}
+              >
+                <AudioLines />
+              </button>
+              <button aria-label="Volume up" onClick={() => setVolume(v => Math.min(1, +(v + 0.1).toFixed(2)))}>
+                <Volume2 />
+              </button>
+            </div>
+            <div className="control-group">
+              <button
+                type="button"
+                aria-label={`Audio mode: ${activeProfileMeta.label}`}
+                aria-expanded={activeDockMenu === 'audioMode'}
+                className={'audio-mode-trigger' + (activeDockMenu === 'audioMode' ? ' dock-active' : '')}
+                onClick={() => {
+                  unlock();
+                  setActiveDockMenu(prev => (prev === 'audioMode' ? null : 'audioMode'));
+                }}
+              >
+                <SlidersHorizontal />
+                <span className="audio-mode-badge">{audioModeBadge}</span>
+              </button>
+              <button aria-label="Exit player" onClick={exit}>
+                <LogOut />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

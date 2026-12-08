@@ -11,6 +11,7 @@ export interface AggregatorResponse {
   status: 'ok' | 'partial' | 'empty';
   request?: Record<string, unknown>;
   results?: any[];
+  variants?: any[];
   subtitles?: any[];
   global_subtitles?: any[];
   english_subtitles?: any[];

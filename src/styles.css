@@ -731,4 +731,76 @@ input[type=range]{accent-color:var(--accent)}
   }
 }
 
+/* Adaptive Audio & DSP bottom bar controls and popovers */
+.control-group button.dock-active{
+  background:rgba(255,255,255,.18);
+  border-color:var(--accent);
+}
+.control-group button.audio-mode-trigger{
+  width:auto;
+  border-radius:999px;
+  padding:8px 13px;
+  gap:8px;
+}
+.control-group button.audio-mode-trigger:hover,
+.control-group button.audio-mode-trigger:focus-visible{
+  border-radius:999px;
+}
+.audio-mode-badge{
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.01em;
+  color:#e5e5e5;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.menu.sound-menu{
+  left:28px;
+  right:auto;
+}
+.menu.audio-mode-menu{
+  right:28px;
+  left:auto;
+}
+.dock-menu-copy{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:2px;
+  min-width:0;
+}
+.dock-menu-copy strong{
+  font-size:13px;
+  font-weight:600;
+  color:#fff;
+}
+.dock-menu-copy small{
+  font-size:11px;
+  color:#a3a3a3;
+  line-height:1.35;
+}
+.dock-menu-empty{
+  font-size:12.5px;
+  color:#b5b5b5;
+  padding:6px 4px;
+}
+.dock-menu-note{
+  margin:2px 0 0;
+  font-size:11px;
+  color:#a3a3a3;
+  line-height:1.4;
+}
+@media(max-width:700px){
+  .menu.sound-menu{
+    left:12px;
+  }
+  .menu.audio-mode-menu{
+    right:12px;
+  }
+  .audio-mode-badge{
+    font-size:11px;
+  }
+}
+
+
 

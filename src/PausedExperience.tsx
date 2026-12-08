@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from 'react';
 import { Play, Languages, ListVideo, BookmarkPlus, Check, ChevronLeft, X, Volume2, Captions } from 'lucide-react';
+import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
+import { formatQualityBadge, formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
 
 type Episode = {
@@ -36,7 +38,7 @@ type Props = {
   activeSubtitle?: number;
   quality: string;
   playbackResolution: string;
-  hlsLevels: { height: number; index: number }[];
+  hlsLevels: { width?: number; height: number; index: number }[];
   watchlistAvailable: boolean;
   watchlistState: 'idle' | 'adding' | 'added' | 'error';
   onWatchlist: () => void;
@@ -81,43 +83,102 @@ export default function PausedExperience(p: Props) {
     };
   }, []);
 
-  const audioLanguages = useMemo(
-    () =>
-      [
-        ...new Set(
-          p.sources
-            .flatMap(s =>
-              s.availableLanguages?.length
-                ? s.availableLanguages
-                : [s.languageCode || normalizeLanguage(s.language) || 'und']
-            )
-            .filter(x => x !== 'und')
-        ),
-      ].sort((a, b) => Number(isEnglish(b)) - Number(isEnglish(a)) || a.localeCompare(b)),
-    [p.sources]
-  );
+  const activeSource = p.sources[p.activeSource];
+  const activeLanguage = normalizeLanguageCode(activeSource?.languageCode || activeSource?.language || 'en');
 
+  // Only list languages that have at least one matching media source,
+  // with quality counts summarized e.g. "English (1:480P 4:720P 3:1080P 1:4K)"
+  const languageOptions = useMemo(() => {
+    const map = new Map<string, Map<number, { badge: string; count: number }>>();
+
+    for (const s of p.sources) {
+      const code = normalizeLanguageCode(s.languageCode || s.language);
+      if (code === 'und') continue;
+
+      let qualMap = map.get(code);
+      if (!qualMap) {
+        qualMap = new Map();
+        map.set(code, qualMap);
+      }
+
+      const rank = qualityRank(s.quality || s.advertisedQuality);
+      const badge = rank > 0 ? formatQualityBadge(rank) : 'AUTO';
+      const existing = qualMap.get(rank);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        qualMap.set(rank, { badge, count: 1 });
+      }
+    }
+
+    return [...map.entries()]
+      .map(([code, qualMap]) => {
+        const sortedBadges = [...qualMap.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([, entry]) => `${entry.count}:${entry.badge}`);
+        const hasSubtitle = p.subtitles.some(
+          sub => normalizeLanguageCode(sub.languageCode || sub.language) === code
+        );
+        return {
+          code,
+          name: languageDisplayName(code),
+          summary: sortedBadges.join(' '),
+          hasSubtitle,
+        };
+      })
+      .sort((a, b) => Number(isEnglishCode(b.code)) - Number(isEnglishCode(a.code)) || a.name.localeCompare(b.name));
+  }, [p.sources, p.subtitles]);
+
+  // Show ALL media source qualities (even without subtitle pairs), high -> low,
+  // formatted as e.g. "1080P, English, Server Name"
   const qualityOptions = useMemo(() => {
+    const activeServer = activeSource?.serverName || activeSource?.title || 'Source';
+    const activeLangName = languageDisplayName(activeLanguage);
+
+    const items = [
+      ...p.sources.map(s => {
+        const rank = qualityRank(s.quality || s.advertisedQuality);
+        const qLabel = rank > 0 ? formatQualityLabel(rank) : 'Auto';
+        const langName = languageDisplayName(s.languageCode || s.language);
+        const serverName = s.serverName || s.title || 'Source';
+        return {
+          value: 'source:' + s.id,
+          label: `${qLabel}, ${langName}, ${serverName}`,
+          detail: [s.sourceType ? s.sourceType.toUpperCase() : '', s.id === activeSource?.id ? 'Current stream' : '']
+            .filter(Boolean)
+            .join(' · ') || 'Stream source',
+          rank,
+          isEnglish: isEnglishCode(s.languageCode),
+        };
+      }),
+      ...(p.hlsLevels.length > 1
+        ? p.hlsLevels.map(l => {
+            const lvlRank = resolutionRankFromDimensions(l.width || 0, l.height);
+            return {
+              value: 'hls:' + l.index,
+              label: `${formatQualityLabel(lvlRank)}, ${activeLangName}, ${activeServer}`,
+              detail: 'Current HLS adaptive level',
+              rank: lvlRank,
+              isEnglish: isEnglishCode(activeLanguage),
+            };
+          })
+        : []),
+    ];
+
     const seen = new Set<string>();
-    return [
-      ...p.sources.map(s => ({
-        value: 'source:' + s.id,
-        label: s.quality && s.quality !== 'Auto' ? s.quality : s.advertisedQuality || 'Quality unknown',
-        detail: s.title + (s.sourceType ? ' · ' + s.sourceType.toUpperCase() : ''),
-      })),
-      ...p.hlsLevels.map(l => ({
-        value: 'hls:' + l.index,
-        label: l.height + 'p',
-        detail: 'Current source',
-      })),
-    ]
-      .filter(x => {
-        if (seen.has(x.value)) return false;
-        seen.add(x.value);
+    return items
+      .filter(item => {
+        if (seen.has(item.value)) return false;
+        seen.add(item.value);
         return true;
       })
-      .sort((a, b) => qualityRank(b.label) - qualityRank(a.label));
-  }, [p.sources, p.hlsLevels]);
+      .sort(
+        (a, b) =>
+          b.rank - a.rank ||
+          Number(b.isEnglish) - Number(a.isEnglish) ||
+          a.label.localeCompare(b.label)
+      );
+  }, [p.sources, p.hlsLevels, activeSource, activeLanguage]);
 
   useEffect(() => {
     if (panel !== 'episodes' || p.type !== 'tv' || !p.tmdbToken || !p.tmdbId) return;
@@ -138,35 +199,21 @@ export default function PausedExperience(p: Props) {
     return () => controller.abort();
   }, [panel, season, p.tmdbId, p.tmdbToken, p.type]);
 
-  const activeSource = p.sources[p.activeSource];
-  const activeLanguage = activeSource?.languageCode || normalizeLanguage(activeSource?.language || '') || '';
-
   const currentQualityIndex = useMemo(() => {
     if (p.quality?.toLowerCase() === 'auto') return 0;
-    const candidates = [
-      p.quality,
-      p.playbackResolution,
-      activeSource?.quality,
-      activeSource?.advertisedQuality,
-    ].filter(Boolean) as string[];
-    let found = qualityOptions.findIndex(o =>
-      candidates.some(v => o.value === v || normalizeQuality(o.label) === normalizeQuality(v))
-    );
-    if (found < 0 && activeSource) found = qualityOptions.findIndex(o => o.value === 'source:' + activeSource.id);
-    return found < 0 ? 0 : found + 1;
-  }, [p.quality, p.playbackResolution, activeSource, qualityOptions]);
+    const found = qualityOptions.findIndex(o => o.value === p.quality);
+    if (found >= 0) return found + 1;
+    if (activeSource) {
+      const byActive = qualityOptions.findIndex(o => o.value === 'source:' + activeSource.id);
+      if (byActive >= 0) return byActive + 1;
+    }
+    return 0;
+  }, [p.quality, activeSource, qualityOptions]);
 
   const currentLanguageIndex = useMemo(() => {
-    if (audioLanguages.length > 0) {
-      const normalized = normalizeLanguage(activeLanguage);
-      const found = audioLanguages.findIndex(code => normalizeLanguage(code) === normalized);
-      return found < 0 ? 0 : found;
-    }
-    if (p.activeSubtitle !== undefined && p.activeSubtitle >= 0 && p.activeSubtitle < p.subtitles.length) {
-      return p.activeSubtitle;
-    }
-    return p.subtitles.length;
-  }, [activeLanguage, audioLanguages, p.activeSubtitle, p.subtitles.length]);
+    const found = languageOptions.findIndex(opt => opt.code === activeLanguage);
+    return found < 0 ? 0 : found;
+  }, [activeLanguage, languageOptions]);
 
   const targetFocusIndex =
     panel === 'episodes'
@@ -177,7 +224,6 @@ export default function PausedExperience(p: Props) {
           : currentLanguageIndex
         : 0;
 
-  // Focus & center the currently active setting / playing episode when opening or switching tabs/seasons
   useEffect(() => {
     if (panel === 'details') return;
     setWheelFocus(targetFocusIndex);
@@ -231,19 +277,22 @@ export default function PausedExperience(p: Props) {
     return {
       transform: `perspective(1000px) rotateX(${rotate}deg) translateZ(${depth}px) scale(${scale})`,
       opacity,
-      filter: offset === 0 ? 'brightness(1.06)' : `saturate(${Math.max(0.45, 0.9 - clamped * 0.14)}) brightness(${Math.max(0.62, 0.94 - clamped * 0.1)})`,
+      filter:
+        offset === 0
+          ? 'brightness(1.06)'
+          : `saturate(${Math.max(0.45, 0.9 - clamped * 0.14)}) brightness(${Math.max(0.62, 0.94 - clamped * 0.1)})`,
     };
   };
 
   const closePanel = () => setPanel('details');
 
-  function langName(code: string) {
-    try {
-      return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code.toUpperCase();
-    } catch {
-      return code.toUpperCase();
-    }
-  }
+  const matchingSubtitleForActive = useMemo(() => {
+    return p.subtitles.findIndex(
+      sub => normalizeLanguageCode(sub.languageCode || sub.language) === activeLanguage
+    );
+  }, [p.subtitles, activeLanguage]);
+
+  const subtitlesEnabled = p.activeSubtitle !== undefined && p.activeSubtitle >= 0;
 
   return (
     <section ref={experienceRef} className="paused-experience" aria-label="Paused playback">
@@ -251,7 +300,11 @@ export default function PausedExperience(p: Props) {
         <div className="paused-platform">{p.platform}</div>
         <div className="paused-word">PAUSED</div>
         <h2>{p.title}</h2>
-        {p.type === 'tv' && <div className="paused-current-episode">S{p.season} · E{p.episode}</div>}
+        {p.type === 'tv' && (
+          <div className="paused-current-episode">
+            S{p.season} · E{p.episode}
+          </div>
+        )}
         <div className="paused-meta">
           {[
             p.year,
@@ -317,11 +370,7 @@ export default function PausedExperience(p: Props) {
                 <h3 className="paused-rail-title">{panel === 'episodes' ? 'Episodes' : 'Language & Quality'}</h3>
                 {panel === 'episodes' && (
                   <label className="paused-season-picker">
-                    <select
-                      aria-label="Season"
-                      value={season}
-                      onChange={e => setSeason(Number(e.target.value))}
-                    >
+                    <select aria-label="Season" value={season} onChange={e => setSeason(Number(e.target.value))}>
                       {Array.from({ length: Math.max(1, p.seasons || 1) }, (_, i) => i + 1).map(n => (
                         <option key={n} value={n}>
                           Season {n}
@@ -359,12 +408,16 @@ export default function PausedExperience(p: Props) {
                     className={tab === 'language' ? 'active' : ''}
                     onClick={() => setTab('language')}
                   >
-                    Language &amp; Subtitles
+                    Language
                   </button>
                 </div>
                 {tab === 'quality' && (
                   <div className="paused-rail-status">
-                    Current playback · {p.playbackResolution || p.sources[p.activeSource]?.quality || 'Detecting resolution…'}
+                    Current playback ·{' '}
+                    {p.playbackResolution ||
+                      (activeSource
+                        ? `${formatQualityLabel(activeSource.quality)} · ${activeSource.serverName}`
+                        : 'Detecting resolution…')}
                   </div>
                 )}
               </>
@@ -376,7 +429,9 @@ export default function PausedExperience(p: Props) {
             className="paused-rail-scroll"
             tabIndex={0}
             onScroll={handleWheelScroll}
-            aria-label={panel === 'episodes' ? 'Episodes list' : tab === 'quality' ? 'Quality options' : 'Language options'}
+            aria-label={
+              panel === 'episodes' ? 'Episodes list' : tab === 'quality' ? 'Quality options' : 'Language options'
+            }
           >
             {panel === 'episodes' ? (
               <div className="episode-list">
@@ -440,7 +495,9 @@ export default function PausedExperience(p: Props) {
                   data-rail-index={0}
                   data-wheel-focused={wheelFocus === 0}
                   style={getWheelStyle(0, true)}
-                  className={'setting-row' + (p.quality === 'Auto' ? ' selected' : '') + (wheelFocus === 0 ? ' is-target' : '')}
+                  className={
+                    'setting-row' + (p.quality === 'Auto' ? ' selected' : '') + (wheelFocus === 0 ? ' is-target' : '')
+                  }
                   onFocus={ev => handleItemFocus(0, ev.currentTarget)}
                   onPointerEnter={ev => {
                     if (ev.pointerType !== 'touch') setWheelFocus(0);
@@ -449,11 +506,9 @@ export default function PausedExperience(p: Props) {
                 >
                   <span className="setting-row-main">
                     <strong>Auto</strong>
-                    <small>Highest available quality</small>
+                    <small>Starts at highest quality · adapts to network</small>
                   </span>
-                  <span className="setting-row-end">
-                    {p.quality === 'Auto' && <Check size={18} />}
-                  </span>
+                  <span className="setting-row-end">{p.quality === 'Auto' && <Check size={18} />}</span>
                 </button>
                 {qualityOptions.map((o, index) => {
                   const itemIndex = index + 1;
@@ -477,9 +532,7 @@ export default function PausedExperience(p: Props) {
                         <strong>{o.label}</strong>
                         <small>{o.detail}</small>
                       </span>
-                      <span className="setting-row-end">
-                        {selected && <Check size={18} />}
-                      </span>
+                      <span className="setting-row-end">{selected && <Check size={18} />}</span>
                     </button>
                   );
                 })}
@@ -487,14 +540,13 @@ export default function PausedExperience(p: Props) {
               </div>
             ) : (
               <div className="setting-list">
-                {!!audioLanguages.length && <div className="setting-group-label">Audio</div>}
-                {audioLanguages.map((code, index) => {
-                  const selected = normalizeLanguage(activeLanguage) === normalizeLanguage(code);
+                {languageOptions.map((lang, index) => {
+                  const selected = activeLanguage === lang.code;
                   const isTarget = wheelFocus === index;
                   return (
                     <button
                       type="button"
-                      key={code}
+                      key={lang.code}
                       data-rail-index={index}
                       data-wheel-focused={isTarget}
                       style={getWheelStyle(index, true)}
@@ -503,82 +555,51 @@ export default function PausedExperience(p: Props) {
                       onPointerEnter={ev => {
                         if (ev.pointerType !== 'touch') setWheelFocus(index);
                       }}
-                      onClick={() => p.onLanguage(code)}
+                      onClick={() => p.onLanguage(lang.code)}
                     >
                       <span className="setting-row-main">
                         <strong>
-                          <Volume2 size={16} /> {langName(code)}
+                          <Volume2 size={16} /> {lang.name} ({lang.summary})
                         </strong>
-                        <small>Audio language</small>
+                        <small>
+                          {lang.hasSubtitle
+                            ? `Audio & ${lang.name} subtitles`
+                            : 'Audio stream · no matching subtitles'}
+                        </small>
                       </span>
-                      <span className="setting-row-end">
-                        {selected && <Check size={18} />}
-                      </span>
+                      <span className="setting-row-end">{selected && <Check size={18} />}</span>
                     </button>
                   );
                 })}
 
-                <div className="setting-group-label">Subtitles</div>
-                {p.subtitles.map((s, i) => {
-                  const itemIndex = audioLanguages.length + i;
-                  const selected = p.activeSubtitle === i;
-                  const isTarget = wheelFocus === itemIndex;
-                  return (
-                    <button
-                      type="button"
-                      key={s.id}
-                      data-rail-index={itemIndex}
-                      data-wheel-focused={isTarget}
-                      style={getWheelStyle(itemIndex, true)}
-                      className={'setting-row' + (selected ? ' selected' : '') + (isTarget ? ' is-target' : '')}
-                      onFocus={ev => handleItemFocus(itemIndex, ev.currentTarget)}
-                      onPointerEnter={ev => {
-                        if (ev.pointerType !== 'touch') setWheelFocus(itemIndex);
-                      }}
-                      onClick={() => p.onSubtitle(i)}
-                    >
-                      <span className="setting-row-main">
-                        <strong>
-                          <Captions size={16} /> {s.label}
-                        </strong>
-                        <small>Subtitle track</small>
-                      </span>
-                      <span className="setting-row-end">
-                        {selected && <Check size={18} />}
-                      </span>
-                    </button>
-                  );
-                })}
-                {(() => {
-                  const offIndex = audioLanguages.length + p.subtitles.length;
-                  const offSelected = p.activeSubtitle === undefined || p.activeSubtitle < 0;
-                  const isTarget = wheelFocus === offIndex;
-                  return (
-                    <button
-                      type="button"
-                      data-rail-index={offIndex}
-                      data-wheel-focused={isTarget}
-                      style={getWheelStyle(offIndex, true)}
-                      className={'setting-row' + (offSelected ? ' selected' : '') + (isTarget ? ' is-target' : '')}
-                      onFocus={ev => handleItemFocus(offIndex, ev.currentTarget)}
-                      onPointerEnter={ev => {
-                        if (ev.pointerType !== 'touch') setWheelFocus(offIndex);
-                      }}
-                      onClick={() => p.onSubtitle(-1)}
-                    >
-                      <span className="setting-row-main">
-                        <strong>Subtitles off</strong>
-                        <small>Disable subtitles</small>
-                      </span>
-                      <span className="setting-row-end">
-                        {offSelected && <Check size={18} />}
-                      </span>
-                    </button>
-                  );
-                })()}
-                {!audioLanguages.length && !p.subtitles.length && (
-                  <div className="rail-empty">No additional languages available.</div>
+                {matchingSubtitleForActive >= 0 && (
+                  <button
+                    type="button"
+                    data-rail-index={languageOptions.length}
+                    data-wheel-focused={wheelFocus === languageOptions.length}
+                    style={getWheelStyle(languageOptions.length, true)}
+                    className={
+                      'setting-row' +
+                      (!subtitlesEnabled ? ' selected' : '') +
+                      (wheelFocus === languageOptions.length ? ' is-target' : '')
+                    }
+                    onFocus={ev => handleItemFocus(languageOptions.length, ev.currentTarget)}
+                    onPointerEnter={ev => {
+                      if (ev.pointerType !== 'touch') setWheelFocus(languageOptions.length);
+                    }}
+                    onClick={() => p.onSubtitle(subtitlesEnabled ? -1 : matchingSubtitleForActive)}
+                  >
+                    <span className="setting-row-main">
+                      <strong>
+                        <Captions size={16} /> {subtitlesEnabled ? 'Turn Subtitles Off' : `Enable ${languageDisplayName(activeLanguage)} Subtitles`}
+                      </strong>
+                      <small>{subtitlesEnabled ? 'Keep current audio without captions' : 'Show synced captions'}</small>
+                    </span>
+                    <span className="setting-row-end">{!subtitlesEnabled && <Check size={18} />}</span>
+                  </button>
                 )}
+
+                {!languageOptions.length && <div className="rail-empty">No languages available.</div>}
               </div>
             )}
           </div>
@@ -586,42 +607,4 @@ export default function PausedExperience(p: Props) {
       )}
     </section>
   );
-}
-
-function isEnglish(value: string) {
-  return ['en', 'eng', 'english'].includes(value.trim().toLowerCase()) || value.trim().toLowerCase().startsWith('en-');
-}
-
-function normalizeLanguage(value: string) {
-  const v = value.trim().toLowerCase().replace(/_/g, '-');
-  if (['en', 'eng', 'english'].includes(v) || v.startsWith('en-')) return 'en';
-  if (['es', 'spa', 'spanish'].includes(v)) return 'es';
-  if (['fr', 'fra', 'fre', 'french'].includes(v)) return 'fr';
-  if (['de', 'deu', 'ger', 'german'].includes(v)) return 'de';
-  if (['pt', 'por', 'portuguese'].includes(v)) return 'pt';
-  if (['ja', 'jpn', 'japanese'].includes(v)) return 'ja';
-  if (['ko', 'kor', 'korean'].includes(v)) return 'ko';
-  if (['zh', 'zho', 'chi', 'chinese'].includes(v)) return 'zh';
-  return v.split('-')[0];
-}
-
-function normalizeQuality(value: string) {
-  const v = value.toLowerCase().replace(/\s+/g, '');
-  if (/auto/.test(v)) return 'auto';
-  if (/8k|4320/.test(v)) return '4320';
-  if (/4k|uhd|2160/.test(v)) return '2160';
-  if (/2k|1440/.test(v)) return '1440';
-  const dimensions = v.match(/\d{3,4}x(\d{3,4})/);
-  if (dimensions) return dimensions[1];
-  const match = v.match(/(\d{3,4})p?/);
-  return match ? match[1] : v;
-}
-
-function qualityRank(label: string) {
-  const text = label.toLowerCase().replace(/\s+/g, '');
-  if (/8k|4320/.test(text)) return 4320;
-  if (/4k|uhd|2160/.test(text)) return 2160;
-  if (/2k|qhd|1440/.test(text)) return 1440;
-  const match = text.match(/(1080|720|576|540|480|360)(?:p)?/);
-  return match ? Number(match[1]) : -1;
 }

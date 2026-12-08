@@ -1,5 +1,11 @@
 import type { AggregatorResponse } from './api';
 import type { StreamSource, SubtitleTrack } from '../types';
+import {
+  detectLanguageFromHint,
+  isEnglishCode,
+  languageDisplayName,
+  normalizeLanguageCode
+} from './language';
 import { normalizeQualityLabel, qualityRank } from './quality';
 
 const str = (value: unknown, fallback = '') =>
@@ -9,14 +15,25 @@ function absolute(value: string, base: string) {
   try { return new URL(value, base).toString(); } catch { return value; }
 }
 
-function languageCode(value: unknown): string {
-  const raw = str(value).trim().toLowerCase().replace(/_/g, '-');
-  const aliases: Record<string, string> = {
-    english: 'en', eng: 'en', spanish: 'es', french: 'fr',
-    german: 'de', hindi: 'hi', japanese: 'ja', korean: 'ko',
-    arabic: 'ar', portuguese: 'pt', chinese: 'zh'
-  };
-  return aliases[raw] || raw.split('-')[0] || 'und';
+function safeDecode(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+export function isHlsUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/mpegurl|m3u8|hls/i.test(sourceType || '') || /mpegurl/i.test(mimeType || '')) return true;
+  return /\.m3u8(?:[?#&\s]|$)/i.test(url) || /\.m3u8(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isMp4Url(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/mp4/i.test(sourceType || '') || /mp4/i.test(mimeType || '')) return true;
+  return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+function cleanServerName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Server';
+  // Condense verbose NXSHA parenthetical descriptors while preserving distinct server names
+  return trimmed.replace(/\s+\[(?:Verified|Ad-Free)\]/gi, '').trim();
 }
 
 function qualityLabel(variant: any, resolver: any): string {
@@ -31,7 +48,6 @@ function qualityLabel(variant: any, resolver: any): string {
     video?.width && video?.height ? `${video.width}x${video.height}` : undefined,
     metadata?.quality, metadata?.resolution, metadata?.height, metadata?.video_height,
     metadata?.video_quality, metadata?.quality_label, metadata?.resolution_label,
-    metadata?.width && metadata?.height ? `${metadata.width}x${metadata.height}` : undefined,
     details?.quality, details?.resolution, details?.height,
     resolver?.quality, resolver?.resolution
   ];
@@ -43,7 +59,7 @@ function qualityLabel(variant: any, resolver: any): string {
   const hints = [
     variant?.url, details?.original_url, details?.upstream_url,
     variant?.name, variant?.title, variant?.filename,
-    resolver?.label, resolver?.engine_tag
+    metadata?.label
   ].filter((value): value is string => typeof value === 'string').join(' ');
   const rank = qualityRank(hints);
   return rank ? rank + 'p' : 'Unknown';
@@ -58,17 +74,82 @@ function candidateUrl(candidate: any): string {
 }
 
 function normalizeSubtitle(track: any, index: number, base: string): SubtitleTrack | null {
-  const details = track?.url_details || {};
-  const url = str(details.proxy_url || track?.url || track?.link || track?.file);
-  if (!url) return null;
-  const language = str(track?.language_name || track?.language || track?.lang || track?.language_code, 'Unknown');
+  if (!track || typeof track !== 'object') return null;
+  const details = track.url_details || {};
+  const primaryRaw = str(details.proxy_url || track.url || track.link || track.file).trim();
+  if (!primaryRaw) return null;
+
+  const url = absolute(primaryRaw, base);
+  const directRaw = str(details.original_url || details.upstream_url || track.url).trim();
+  const fallbackUrl = directRaw && absolute(directRaw, base) !== url ? absolute(directRaw, base) : undefined;
+
+  const rawCode = normalizeLanguageCode(track.language_code) !== 'und'
+    ? track.language_code
+    : (normalizeLanguageCode(track.lang) !== 'und'
+      ? track.lang
+      : (normalizeLanguageCode(track.language) !== 'und' ? track.language : track.language_name));
+
+  const code = normalizeLanguageCode(rawCode);
+  const language = code !== 'und'
+    ? languageDisplayName(code)
+    : str(track.language_name || track.language || track.lang || track.label, 'Unknown');
+
   return {
-    id: str(track?.id, 'subtitle-' + index),
-    url: absolute(url, base),
-    label: str(track?.label || track?.name || language, 'Subtitle ' + (index + 1)),
+    id: str(track.id, `subtitle-${code}-${index}`),
+    url,
+    fallbackUrl,
+    label: code !== 'und' ? languageDisplayName(code) : str(track.label || track.name || language, `Subtitle ${index + 1}`),
     language,
-    languageCode: languageCode(track?.language_code || language),
-    format: str(track?.format || track?.type || track?.metadata?.format)
+    languageCode: code,
+    format: str(track.format || track.type || track.metadata?.format)
+  };
+}
+
+function resolveVariantLanguage(variant: any, serverName: string): {
+  code: string;
+  name: string;
+  available: string[];
+} {
+  // Check explicit language fields in order of reliability (filtering out codecs like "HEVC")
+  const primaryCandidates = [
+    variant?.language_code,
+    variant?.language,
+    variant?.language_name,
+    variant?.lang
+  ];
+  let primaryCode = 'und';
+  for (const candidate of primaryCandidates) {
+    const normalized = normalizeLanguageCode(candidate);
+    if (normalized !== 'und') {
+      primaryCode = normalized;
+      break;
+    }
+  }
+
+  // If null or codec-only (e.g. "HEVC"), check server/provider hints like "VidRock Vega (Kannada)"
+  if (primaryCode === 'und') {
+    primaryCode = detectLanguageFromHint(serverName);
+  }
+  if (primaryCode === 'und') {
+    primaryCode = detectLanguageFromHint(variant?.metadata?.label);
+  }
+
+  // Unlabeled / codec-only default releases (like 4K VidLink HEVC, VidZee Peak, Hexa Delta, XPass)
+  // represent the default original English release.
+  if (primaryCode === 'und') {
+    primaryCode = 'en';
+  }
+
+  const audioTracks = Array.isArray(variant?.audio_tracks) ? variant.audio_tracks : [];
+  const trackLanguages = audioTracks
+    .map((track: any) => normalizeLanguageCode(track?.language_code || track?.language || track?.lang))
+    .filter((code: string) => code !== 'und');
+
+  const available = [...new Set([primaryCode, ...trackLanguages])];
+  return {
+    code: primaryCode,
+    name: languageDisplayName(primaryCode),
+    available
   };
 }
 
@@ -76,82 +157,143 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
   streams: StreamSource[];
   subtitles: SubtitleTrack[];
 } {
-  const streams: StreamSource[] = [];
-  const subtitleRows: any[] = [
-    ...(Array.isArray(payload.subtitles) ? payload.subtitles : []),
-    ...(Array.isArray(payload.global_subtitles) ? payload.global_subtitles : []),
-    ...(Array.isArray(payload.english_subtitles) ? payload.english_subtitles : [])
-  ];
+  const streamMap = new Map<string, StreamSource>();
+  const subtitleMap = new Map<string, SubtitleTrack>();
+  let subSeq = 0;
+
+  const addSubtitleList = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const normalized = normalizeSubtitle(item, subSeq++, base);
+      if (!normalized) continue;
+      const key = normalized.url + '|' + normalized.languageCode;
+      if (!subtitleMap.has(key)) subtitleMap.set(key, normalized);
+    }
+  };
+
+  addSubtitleList(payload.subtitles);
+  addSubtitleList(payload.global_subtitles);
+  addSubtitleList(payload.english_subtitles);
+
+  const processVariant = (variant: any, resolver: any, index: number) => {
+    if (!variant || typeof variant !== 'object') return;
+    const details = variant.url_details || {};
+    const rawCandidates: string[] = Array.isArray(details.playback_candidates)
+      ? details.playback_candidates.map(candidateUrl).filter(Boolean)
+      : [];
+    const original = str(variant.url || details.original_url || details.upstream_url).trim();
+    const proxy = str(details.proxy_url).trim();
+    const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
+
+    const orderedUrls: unknown[] = urlKind === 'direct'
+      ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
+      : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
+
+    const selected = orderedUrls
+      .map((value: unknown) => str(value).trim())
+      .find((value: string) => /^https?:\/\//i.test(value) || value.startsWith('/'));
+    const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
+    if (!/^https?:\/\//i.test(url)) return;
+
+    const fallbackUrl = orderedUrls
+      .map(value => str(value).trim())
+      .find((value: string) => (/^https?:\/\//i.test(value) || value.startsWith('/')) && absolute(value, base) !== url) || '';
+
+    addSubtitleList(variant.available_subtitles);
+    addSubtitleList(variant.resolver_subtitles);
+    addSubtitleList(variant.subtitles);
+
+    const serverName = cleanServerName(str(
+      variant.metadata?.source_provider_name ||
+      resolver?.label ||
+      resolver?.engine_tag ||
+      resolver?.resolve_engine,
+      'Source'
+    ));
+
+    const { code: langCode, name: language, available } = resolveVariantLanguage(variant, serverName);
+    const quality = qualityLabel(variant, resolver);
+
+    const declaredType = str(variant.type || variant.format || resolver?.format || details.format, 'unknown').toLowerCase();
+    const sourceType = isMp4Url(url, undefined, declaredType)
+      ? 'mp4'
+      : isHlsUrl(url, undefined, declaredType)
+        ? 'hls'
+        : declaredType;
+
+    const dedupeKey = `${url}|${langCode}`;
+    const existing = streamMap.get(dedupeKey);
+    if (existing) {
+      if (qualityRank(quality) > qualityRank(existing.quality)) {
+        existing.quality = quality;
+        existing.advertisedQuality = quality;
+      }
+      if (available.length) {
+        existing.availableLanguages = [...new Set([...(existing.availableLanguages || []), ...available])];
+      }
+      return;
+    }
+
+    const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver?.metadata?.request_headers;
+    const resolverId = str(resolver?.id || resolver?.resolve_engine || 'source');
+
+    streamMap.set(dedupeKey, {
+      id: `${resolverId}-${index}-${streamMap.size}`,
+      resolverId,
+      url,
+      fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
+      candidateUrls: [...new Set([
+        url,
+        ...rawCandidates.map((value: string) => absolute(value, base)),
+        proxy ? absolute(proxy, base) : ''
+      ].filter(Boolean))],
+      title: serverName,
+      serverName,
+      language,
+      languageCode: langCode,
+      availableLanguages: available,
+      quality,
+      advertisedQuality: quality,
+      sourceType,
+      urlKind,
+      mimeType: sourceType === 'hls'
+        ? 'application/vnd.apple.mpegurl'
+        : sourceType === 'mp4'
+          ? 'video/mp4'
+          : str(variant.mime_type || variant.mimeType),
+      headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
+    });
+  };
 
   for (const resolver of payload.results || []) {
-    if (Array.isArray(resolver.subtitles)) subtitleRows.push(...resolver.subtitles);
+    if (!resolver || typeof resolver !== 'object') continue;
+    addSubtitleList(resolver.subtitles);
     if (resolver.success === false) continue;
-
-    for (const [index, variant] of (Array.isArray(resolver.variants) ? resolver.variants : []).entries()) {
-      if (!variant || typeof variant !== 'object') continue;
-      const details = variant.url_details || {};
-      const rawCandidates: string[] = Array.isArray(details.playback_candidates)
-        ? details.playback_candidates.map(candidateUrl).filter(Boolean)
-        : [];
-      const original = str(variant.url || details.original_url || details.upstream_url).trim();
-      const proxy = str(details.proxy_url).trim();
-      const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
-      // Direct file resolvers (including x8rr/VidLink) must not be silently
-      // replaced by an empty proxy placeholder. Proxy candidates remain fallbacks.
-      const orderedUrls: unknown[] = urlKind === 'direct'
-        ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
-        : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
-      const selected = orderedUrls.map((value: unknown) => str(value).trim()).find((value: string) => /^https?:\/\//i.test(value));
-      const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
-      if (!/^https?:\/\//i.test(url)) continue;
-      const fallbackUrl = orderedUrls.map(value => str(value).trim())
-        .find((value: string) => /^https?:\/\//i.test(value) && absolute(value, base) !== url) || '';
-
-      const language = str(variant.language_name || variant.language || variant.language_code, 'Unknown');
-      const multiLanguages = Array.isArray(variant.multi_languages)
-        ? variant.multi_languages.map((value: unknown) => languageCode(value))
-        : [];
-      const audioTracks = Array.isArray(variant.audio_tracks) ? variant.audio_tracks : [];
-      const dubs = Array.isArray(resolver.dubs) ? resolver.dubs : [];
-      const languages = [...new Set([
-        languageCode(variant.language_code || language),
-        ...multiLanguages,
-        ...audioTracks.map((track: any) => languageCode(track?.language_code || track?.language || track?.lang)),
-        ...dubs.map((dub: any) => languageCode(dub?.language_code || dub?.language || dub?.lang))
-      ].filter(code => code !== 'und'))];
-
-      if (Array.isArray(variant.available_subtitles)) subtitleRows.push(...variant.available_subtitles);
-      else if (Array.isArray(variant.subtitles)) subtitleRows.push(...variant.subtitles);
-
-      const declaredType = str(variant.type || variant.format || resolver.format || details.format, 'unknown').toLowerCase();
-      const sourceType = declaredType === 'file' && /\.mp4(?:[?#]|$)/i.test(url) ? 'mp4' : declaredType;
-      const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver.metadata?.request_headers;
-      streams.push({
-        id: str(resolver.id, str(resolver.resolve_engine, 'resolver')) + '-' + index + '-' + streams.length,
-        resolverId: str(resolver.id || resolver.resolve_engine),
-        url,
-        fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
-        candidateUrls: [...new Set([url, ...rawCandidates.map((value: string) => absolute(value, base)), proxy ? absolute(proxy, base) : ''].filter(Boolean))],
-        title: str(resolver.label || resolver.engine_tag || resolver.resolve_engine, 'Source'),
-        language,
-        languageCode: languageCode(variant.language_code || language),
-        availableLanguages: languages,
-        quality: qualityLabel(variant, resolver),
-        advertisedQuality: qualityLabel(variant, resolver),
-        sourceType,
-        urlKind,
-        mimeType: /mpegurl|m3u8/i.test(sourceType) ? 'application/vnd.apple.mpegurl' :
-          /mp4/i.test(sourceType) ? 'video/mp4' : str(variant.mime_type || variant.mimeType),
-        headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
-      });
+    const variants = Array.isArray(resolver.variants) ? resolver.variants : [];
+    for (let i = 0; i < variants.length; i++) {
+      processVariant(variants[i], resolver, i);
     }
   }
 
-  const unique = new Map<string, SubtitleTrack>();
-  subtitleRows.forEach((track, index) => {
-    const normalized = normalizeSubtitle(track, index, base);
-    if (normalized) unique.set(normalized.url + '|' + normalized.languageCode, normalized);
-  });
+  // Fallback for payloads that omit `results` and provide top-level `variants` only
+  if (streamMap.size === 0 && Array.isArray(payload.variants)) {
+    for (let i = 0; i < payload.variants.length; i++) {
+      processVariant(payload.variants[i], null, i);
+    }
+  }
 
-  return { streams, subtitles: [...unique.values()] };
+  // Prioritize English first, then highest resolution -> lowest resolution
+  const streams = [...streamMap.values()].sort((a, b) =>
+    Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+    qualityRank(b.quality) - qualityRank(a.quality) ||
+    Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
+  );
+
+  // Deduplicate subtitles cleanly by language + url while prioritizing English
+  const subtitles = [...subtitleMap.values()].sort((a, b) =>
+    Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+    a.label.localeCompare(b.label)
+  );
+
+  return { streams, subtitles };
 }

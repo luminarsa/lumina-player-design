@@ -6,8 +6,9 @@ export interface StreamSource {
   fallbackUrl?: string;
   candidateUrls?: string[];
   title: string;
+  serverName: string;
   language: string;
-  languageCode?: string;
+  languageCode: string;
   availableLanguages?: string[];
   quality: string;
   advertisedQuality?: string;
@@ -21,8 +22,9 @@ export interface StreamSource {
 export interface SubtitleTrack {
   id: string;
   url: string;
+  fallbackUrl?: string;
   label: string;
   language: string;
-  languageCode?: string;
+  languageCode: string;
   format?: string;
 }
