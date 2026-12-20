@@ -1380,13 +1380,14 @@ export default function App() {
     (async () => {
       try {
         for (const candidate of candidates.slice(0, 3)) {
-          if (cancelled || started || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) break;
+          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) break;
           const probe = await engine.prepareStandby(candidate.item, 0, 'en');
-          if (cancelled || started || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) {
+          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) {
             engine.clearStandby();
             break;
           }
           if (!probe.playable) { engine.clearStandby(); continue; }
+          if (playbackStartedRef.current) { engine.clearStandby(); break; }
           const previousVideo = video.current;
           const oldHls = hls.current;
           sourceTransitionPendingRef.current = true;
