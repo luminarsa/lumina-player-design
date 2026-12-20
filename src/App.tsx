@@ -1360,6 +1360,64 @@ export default function App() {
     };
   }, [active, source?.url, videoKey, transitionSource, autoplay]);
 
+  // Race an alternate provider on the standby deck while the first selected
+  // source is starting. Whichever deck proves real playback first wins; the
+  // active deck is never interrupted while the candidate is being tested.
+  useEffect(() => {
+    const engine = dualDeckRef.current;
+    if (!engine || started || busy || sources.length < 2 || upgradeProbeInFlight.current) return;
+    const initialSource = sources[active];
+    if (!initialSource) return;
+    let cancelled = false;
+    upgradeProbeInFlight.current = true;
+    const candidates = sources.map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+      .filter(candidate => candidate.index !== active && !failed.current.has(candidate.item.id))
+      .sort((a, b) => Number(sourceMatchesLanguage(b.item, 'en')) - Number(sourceMatchesLanguage(a.item, 'en')) ||
+        Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank);
+    (async () => {
+      try {
+        for (const candidate of candidates.slice(0, 3)) {
+          if (cancelled || started || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) break;
+          const probe = await engine.prepareStandby(candidate.item, 0, 'en');
+          if (cancelled || started || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) {
+            engine.clearStandby();
+            break;
+          }
+          if (!probe.playable) { engine.clearStandby(); continue; }
+          const previousVideo = video.current;
+          const oldHls = hls.current;
+          sourceTransitionPendingRef.current = true;
+          const promoted = await engine.commitStandby();
+          if (cancelled || started) {
+            // If playback began during the asynchronous play() handoff, retain
+            // whichever deck is now active and let the normal flow continue.
+          }
+          video.current = promoted;
+          oldHls?.destroy();
+          hls.current = engine.activeHls;
+          previousVideo.pause();
+          handoffSourceUrlRef.current = candidate.item.url;
+          setActiveDeckId(engine.activeDeckId);
+          setActive(candidate.index);
+          setStarted(true);
+          setPlaying(true);
+          setBusy(false);
+          setDuration(promoted.duration || 0);
+          setClock(promoted.currentTime || 0);
+          lastTelemetryPosition.current = promoted.currentTime || 0;
+          promoted.onerror = () => { void transitionSource(candidate.item.id, 'error'); };
+          if (hls.current) hls.current.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) void transitionSource(candidate.item.id, 'error'); });
+          sourceTransitionPendingRef.current = false;
+          engine.clearStandby();
+          break;
+        }
+      } finally {
+        upgradeProbeInFlight.current = false;
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [started, busy, active, sources]);
+
   // Verify and prepare higher-quality sources on the persistent standby deck.
   // The visible deck keeps playing until the standby deck proves playback at
   // the current playhead and is promoted successfully.
@@ -1541,9 +1599,10 @@ export default function App() {
               return;
             }
           }
-          // Never switch to another provider URL just because the buffer
-          // dipped briefly. HLS can step down internally above; an external
-          // source handoff here would interrupt the active video element.
+          // If the active HLS ladder is already at its lowest level (or this
+          // is a direct stream), attempt a verified cross-provider downgrade.
+          // The visible deck stays alive while the standby deck is tested.
+          void transitionSource(source.id, 'downgrade');
         }
         return;
       }
@@ -2179,9 +2238,15 @@ export default function App() {
       activeLanguageRef.current = targetSource.languageCode || activeLanguageRef.current;
 
       if (index !== active) {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        setBusy(true);
-        setActive(index);
+        manualSourceSelectionPending.current = true;
+        void handoffToSource(index, source?.id).then(switched => {
+          if (!switched) {
+            manualSourceSelectionPending.current = false;
+            setSourceFallbackNotice('That source could not be verified. Your current stream has been kept.');
+            if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
+            sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
+          }
+        });
       } else if (hls.current && highestHlsLevel.current >= 0) {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
