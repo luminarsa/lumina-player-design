@@ -458,10 +458,6 @@ export default function App() {
         } else {
           setHlsAudioTracks([]);
         }
-        dspRef.current?.destroy();
-        dspRef.current = null;
-        setDspStatus(corsBlockedUrls.current.has(target.url) ? 'native-fallback' : 'pending');
-        window.setTimeout(() => ensureDspEngaged(), 0);
         sourceTransitionPendingRef.current = false;
         manualSourceSelectionPending.current = false;
         backgroundQualitySwitchRef.current = false;
@@ -473,7 +469,7 @@ export default function App() {
         return false;
       }
     },
-    [active, sources, busy, ensureDspEngaged]
+    [active, sources, playing]
   );
 
   const transitionSource = useCallback(
