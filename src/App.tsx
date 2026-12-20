@@ -445,6 +445,7 @@ export default function App() {
         lowBufferSamples.current = 0;
         healthyBufferSince.current = 0;
         stallCount.current = 0;
+        activeLanguageRef.current = targetLanguage;
         setActiveDeckId(engine.activeDeckId);
         setActive(targetIndex);
         setBusy(false);
@@ -1410,6 +1411,7 @@ export default function App() {
             hls.current = engine.activeHls;
           previousVideo.pause();
           handoffSourceUrlRef.current = candidate.item.url;
+          activeLanguageRef.current = 'en';
           setActiveDeckId(engine.activeDeckId);
           setActive(candidate.index);
           setStarted(true);
@@ -1557,6 +1559,7 @@ export default function App() {
         handoffSourceUrlRef.current = selected.item.url;
         sourceSwitchPosition.current = null;
         lastAdaptiveSwitch.current = Date.now();
+        activeLanguageRef.current = targetLang;
         setActiveDeckId(engine.activeDeckId);
         setActive(selected.index);
         setBusy(false);
