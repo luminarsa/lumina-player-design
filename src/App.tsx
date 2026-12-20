@@ -417,10 +417,8 @@ export default function App() {
           return false;
         }
 
-        const oldHls = hls.current;
         const promotedVideo = await engine.commitStandby(wasPlaying);
         video.current = promotedVideo;
-        oldHls?.destroy();
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
@@ -1386,16 +1384,14 @@ export default function App() {
           if (!probe.playable) { engine.clearStandby(); continue; }
           if (playbackStartedRef.current) { engine.clearStandby(); break; }
           const previousVideo = video.current;
-          const oldHls = hls.current;
-          sourceTransitionPendingRef.current = true;
+            sourceTransitionPendingRef.current = true;
           const promoted = await engine.commitStandby();
           if (cancelled || started) {
             // If playback began during the asynchronous play() handoff, retain
             // whichever deck is now active and let the normal flow continue.
           }
           video.current = promoted;
-          oldHls?.destroy();
-          hls.current = engine.activeHls;
+            hls.current = engine.activeHls;
           previousVideo.pause();
           handoffSourceUrlRef.current = candidate.item.url;
           setActiveDeckId(engine.activeDeckId);
@@ -1526,7 +1522,6 @@ export default function App() {
           return;
         }
 
-        const oldHls = hls.current;
         const oldVideo = liveVideo;
         sourceTransitionPendingRef.current = true;
         const promotedVideo = await engine.commitStandby();
@@ -1534,7 +1529,6 @@ export default function App() {
         // Transfer ownership before pausing the old element so its pause event
         // cannot be mistaken for a user pause by the active-deck event handlers.
         video.current = promotedVideo;
-        oldHls?.destroy();
         hls.current = engine.activeHls;
         oldVideo.onerror = null;
         oldVideo.pause();
