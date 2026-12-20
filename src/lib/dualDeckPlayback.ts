@@ -380,10 +380,12 @@ export class DualDeckPlaybackEngine {
     nextVideo.muted = true;
     nextVideo.volume = desiredVolume;
     if (shouldPlay) {
-      try {
-        await nextVideo.play();
-      } catch (error) {
-        throw new Error(error instanceof Error ? error.message : 'Standby deck could not start');
+      if (nextVideo.paused) {
+        try {
+          await nextVideo.play();
+        } catch (error) {
+          throw new Error(error instanceof Error ? error.message : 'Standby deck could not start');
+        }
       }
     } else {
       nextVideo.pause();
