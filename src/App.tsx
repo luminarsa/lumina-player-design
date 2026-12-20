@@ -907,6 +907,7 @@ export default function App() {
       if (ahead < target && v.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) return;
 
       hasStarted = true;
+      if (hls.current) hls.current.autoLevelCapping = -1;
       window.clearTimeout(slowStartupTimer);
       window.clearTimeout(startupTimeout);
       setDuration(v.duration || 0);
@@ -1041,6 +1042,7 @@ export default function App() {
             const highest = preferredEntry.index;
             highestHlsLevel.current = supportedCandidates.reduce((best, cur) => cur.rank > best.rank ? cur : best, supportedCandidates[0]).index;
             h.startLevel = highest;
+            h.autoLevelCapping = highest;
             h.currentLevel = -1;
             h.nextLevel = -1;
             h.loadLevel = highest;
