@@ -889,6 +889,7 @@ export default function App() {
     };
 
     const useHls = isHlsUrl(source.url, source.mimeType, source.sourceType);
+    const useMp4 = isMp4Url(source.url, source.mimeType, source.sourceType);
     if (useHls && Hls.isSupported()) {
       // MSE blob URLs are same-origin; clear crossOrigin so Safari/MSE never blocks attach
       v.removeAttribute('crossorigin');
@@ -1049,6 +1050,25 @@ export default function App() {
 
       h.loadSource(source.url);
       h.attachMedia(v);
+    } else if (useMp4) {
+      // MP4 is played by the browser's native media pipeline. Do not force
+      // crossOrigin="anonymous": many valid file hosts do not send CORS headers,
+      // and native video playback does not require CORS unless JS reads media data.
+      // Supplying an explicit <source type> also helps browsers identify MP4
+      // links whose URLs have query strings or no .mp4 filename extension.
+      v.removeAttribute('crossorigin');
+      v.removeAttribute('src');
+      v.replaceChildren();
+      v.preload = 'auto';
+      setDspStatus('native-fallback');
+      const mediaSource = document.createElement('source');
+      mediaSource.src = source.url;
+      mediaSource.type = source.mimeType?.toLowerCase().startsWith('video/')
+        ? source.mimeType
+        : 'video/mp4';
+      v.appendChild(mediaSource);
+      v.onerror = tryFallbackOrFailover;
+      v.load();
     } else {
       if (!corsBlocked) {
         v.crossOrigin = 'anonymous';
