@@ -729,33 +729,9 @@ export default function App() {
       }
 
       if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
-        // Keep the chosen source stable as more resolver events arrive. Before the
-        // first frame only, allow one meaningful promotion: non-English -> English,
-        // or outside the target tier -> English 1080p-1440p.
-        if (!playbackStartedRef.current && qualityModeRef.current === 'auto') {
-          const current = accumulatedSources.find(item => item.id === startupSelectedSourceId);
-          const ordered = orderSources(accumulatedSources);
-          const preferred = ordered[0];
-          const promoteLanguage = !!current && !!preferred &&
-            !sourceMatchesLanguage(current, 'en') && sourceMatchesLanguage(preferred, 'en');
-          const promoteMiddleGround = !!current && !!preferred &&
-            sourceMatchesLanguage(current, 'en') &&
-            sourceMatchesLanguage(preferred, 'en') &&
-            !(qualityRank(current.quality) >= 1080 && qualityRank(current.quality) <= 1440) &&
-            qualityRank(preferred.quality) >= 1080 && qualityRank(preferred.quality) <= 1440;
-          if (preferred && (promoteLanguage || promoteMiddleGround)) {
-            accumulatedSources = ordered;
-            startupSelectedSourceId = preferred.id;
-            activeLanguageRef.current = 'en';
-            setSources(ordered);
-            setActive(0);
-            setBusy(false);
-            setErrorMessage('');
-            return;
-          }
-        }
-        // Append without re-sorting the active index. This prevents every arriving
-        // resolver from restarting playback.
+        // Once a source has been selected, never replace it just because a later
+        // resolver returned a source with a better advertised language or quality.
+        // Later candidates remain available for a verified, non-disruptive handoff.
         if (addedSources.length) setSources(prev => [...prev, ...addedSources]);
         return;
       }
@@ -766,19 +742,19 @@ export default function App() {
         qualityRank(item.quality) <= 1440
       );
 
-      // Start immediately when the preferred English 1080p-1440p tier arrives.
+      // If the preferred English 1080p-1440p source is already available, use it.
+      // Otherwise keep the discovery grace short so the player does not sit idle
+      // waiting for the full resolver search to finish.
       if (hasEnglishMiddleGround) {
         lockStartupSelection();
         return;
       }
 
-      // Give the concurrent resolvers a very short opportunity to return the
-      // preferred English/middle-ground source. Never wait for the full search.
       if (startupSelectionTimer === null) {
         startupSelectionTimer = window.setTimeout(() => {
           startupSelectionTimer = null;
           lockStartupSelection();
-        }, 1200);
+        }, 350);
       }
     };
 
