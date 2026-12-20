@@ -162,6 +162,37 @@ export class DualDeckPlaybackEngine {
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
         if (deck.hls === hls) hls.loadSource(source.url);
       });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (deck.hls !== hls) return;
+        const levels = hls.levels || [];
+        if (levels.length) {
+          const ranked = levels.map((level, index) => ({
+            index,
+            rank: level.height || 0,
+            bitrate: level.bitrate || 0,
+          }));
+          const middle = ranked.filter(level => level.rank >= 1080 && level.rank <= 1440);
+          const lower = ranked.filter(level => level.rank > 0 && level.rank < 1080);
+          const pool = middle.length ? middle : lower.length ? lower : ranked;
+          const preferred = pool.reduce((best, current) =>
+            current.rank > best.rank || (current.rank === best.rank && current.bitrate > best.bitrate)
+              ? current : best, pool[0]);
+          hls.startLevel = preferred.index;
+          hls.autoLevelCapping = preferred.index;
+          hls.loadLevel = preferred.index;
+        }
+      });
+      const chooseAudioTrack = () => {
+        if (deck.hls !== hls || !hls.audioTracks?.length) return;
+        const target = preferredAudioLanguage.toLowerCase().split('-')[0];
+        const match = hls.audioTracks.findIndex(track => {
+          const language = String(track.lang || '').toLowerCase().split('-')[0];
+          return language === target || (target === 'en' && language.startsWith('en'));
+        });
+        if (match >= 0) hls.audioTrack = match;
+      };
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, chooseAudioTrack);
+      hls.on(Hls.Events.MANIFEST_PARSED, chooseAudioTrack);
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal && deck.hls === hls) {
           this.onDeckError?.(this.deckId(deck), data.details || data.type || 'HLS fatal error');
@@ -213,7 +244,7 @@ export class DualDeckPlaybackEngine {
    * Load and verify a candidate on the inactive deck. The active deck is not
    * paused, muted, sought, or otherwise modified by this operation.
    */
-  async prepareStandby(source: StreamSource, position: number): Promise<DeckProbeResult> {
+  async prepareStandby(source: StreamSource, position: number, preferredAudioLanguage = 'en'): Promise<DeckProbeResult> {
     if (this.disposed) throw new Error('Playback engine has been disposed');
     const deckId = this.other(this.activeId);
     const deck = this.decks[deckId];
