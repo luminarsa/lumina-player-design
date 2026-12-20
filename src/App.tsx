@@ -407,7 +407,7 @@ export default function App() {
 
       const livePosition = liveVideo.currentTime || 0;
       const targetLanguage = activeLanguageRef.current || target.languageCode || 'en';
-      const wasPlaying = !liveVideo.paused;
+      const wasPlaying = !liveVideo.paused || playing;
       const wasBusy = busy;
       try {
         sourceTransitionPendingRef.current = true;
@@ -419,7 +419,7 @@ export default function App() {
         }
 
         const oldHls = hls.current;
-        const promotedVideo = await engine.commitStandby();
+        const promotedVideo = await engine.commitStandby(wasPlaying);
         video.current = promotedVideo;
         oldHls?.destroy();
         hls.current = engine.activeHls;
@@ -442,7 +442,7 @@ export default function App() {
         setBusy(false);
         setErrorMessage('');
         setStarted(true);
-        setPlaying(wasPlaying || !wasBusy);
+        setPlaying(wasPlaying);
         setDuration(promotedVideo.duration || 0);
         setClock(promotedVideo.currentTime || 0);
         lastTelemetryPosition.current = promotedVideo.currentTime || 0;
