@@ -197,6 +197,7 @@ export default function App() {
   const activeLanguageRef = useRef<string>('en');
   const manualSourceSelectionPending = useRef(false);
   const upgradeProbeInFlight = useRef(false);
+  const sourceHandoffInFlight = useRef(false);
   const backgroundQualitySwitchRef = useRef(false);
   const sourceTransitionPendingRef = useRef(false);
   const transitionSourceRef = useRef<(failedId: string, reason: 'downgrade' | 'error') => void>(() => {});
@@ -402,12 +403,13 @@ export default function App() {
       const engine = dualDeckRef.current;
       const liveVideo = video.current;
       const target = sources[targetIndex];
-      if (!engine || !liveVideo || !target || targetIndex === active) return false;
+      if (!engine || !liveVideo || !target || targetIndex === active || sourceHandoffInFlight.current) return false;
       if (expectedSourceId && sources[active]?.id !== expectedSourceId) return false;
 
       const livePosition = liveVideo.currentTime || 0;
       const targetLanguage = activeLanguageRef.current || target.languageCode || 'en';
       const wasPlaying = !liveVideo.paused || playing;
+      sourceHandoffInFlight.current = true;
       try {
         sourceTransitionPendingRef.current = true;
         const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
@@ -465,6 +467,8 @@ export default function App() {
         engine.clearStandby();
         sourceTransitionPendingRef.current = false;
         return false;
+      } finally {
+        sourceHandoffInFlight.current = false;
       }
     },
     [active, sources, playing]
