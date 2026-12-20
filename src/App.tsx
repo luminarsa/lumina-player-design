@@ -407,7 +407,7 @@ export default function App() {
       if (expectedSourceId && sources[active]?.id !== expectedSourceId) return false;
 
       const livePosition = liveVideo.currentTime || 0;
-      const targetLanguage = activeLanguageRef.current || target.languageCode || 'en';
+      const targetLanguage = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
       const wasPlaying = !liveVideo.paused || playing;
       sourceHandoffInFlight.current = true;
       try {
@@ -487,7 +487,7 @@ export default function App() {
     async (failedId: string, reason: 'downgrade' | 'error') => {
       const current = sources[active];
       const currentRank = qualityRank(current?.quality);
-      const targetLang = activeLanguageRef.current || current?.languageCode || 'en';
+      const targetLang = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
       if (reason === 'error') failed.current.add(failedId);
       else { downgraded.current.add(failedId); hasDowngraded.current = true; }
 
@@ -1454,7 +1454,7 @@ export default function App() {
     }
 
     const currentRank = qualityRank(source.quality);
-    const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+    const targetLang = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
     const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
       ? 'hls'
       : isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
