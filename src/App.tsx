@@ -580,6 +580,7 @@ export default function App() {
     let socket: WebSocket | null = null;
     let accumulatedSources: StreamSource[] = [];
     let accumulatedSubtitles: SubtitleTrack[] = [];
+    let subtitleSelectionInitialized = false;
 
     const startupTier = (value: unknown) => {
       const rank = qualityRank(value);
@@ -644,7 +645,8 @@ export default function App() {
       );
       setSubs(ordered);
       const enSub = findBestSubtitleIndex(ordered, 'en');
-      if (subIndex < 0) {
+      if (!subtitleSelectionInitialized) {
+        subtitleSelectionInitialized = true;
         setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(ordered, activeLanguageRef.current));
       }
     };
