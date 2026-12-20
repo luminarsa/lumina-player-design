@@ -396,102 +396,141 @@ export default function App() {
     [type, currentEpisode, title]
   );
 
-  const transitionSource = useCallback(
-    (failedId: string, reason: 'downgrade' | 'error') => {
-      const current = sources[active];
-      const currentRank = qualityRank(current?.quality);
-      const targetLang = activeLanguageRef.current || current?.languageCode || 'en';
+  const handoffToSource = useCallback(
+    async (targetIndex: number, expectedSourceId?: string) => {
+      const engine = dualDeckRef.current;
+      const liveVideo = video.current;
+      const target = sources[targetIndex];
+      if (!engine || !liveVideo || !target || targetIndex === active) return false;
+      if (expectedSourceId && sources[active]?.id !== expectedSourceId) return false;
 
-      if (reason === 'error') {
-        failed.current.add(failedId);
-      } else {
-        downgraded.current.add(failedId);
-        hasDowngraded.current = true;
-      }
-
-      const pool = sources
-        .map((s, i) => ({
-          s,
-          i,
-          rank: qualityRank(s.quality),
-          sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
-          compatibleLang: sourceMatchesLanguage(s, targetLang),
-        }))
-        .filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
-
-      const langPool = pool.filter(x => x.compatibleLang);
-      let candidatePool = langPool;
-      if (!candidatePool.length && reason === 'error') {
-        candidatePool = pool;
-      }
-
-      let next: number | undefined;
-      if (reason === 'downgrade') {
-        const strictlyLower = candidatePool
-          .filter(x => (currentRank > 0 ? x.rank > 0 && x.rank < currentRank : false))
-          .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
-
-        if (strictlyLower.length) {
-          next = strictlyLower[0].i;
-        } else {
-          const sameOrLower = candidatePool
-            .filter(x => currentRank <= 0 || x.rank <= currentRank)
-            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
-          next = sameOrLower[0]?.i;
+      const livePosition = liveVideo.currentTime || 0;
+      const targetLanguage = activeLanguageRef.current || target.languageCode || 'en';
+      const wasPlaying = !liveVideo.paused;
+      const wasBusy = busy;
+      try {
+        sourceTransitionPendingRef.current = true;
+        const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
+        if (!probe.playable || video.current !== liveVideo || sources[active]?.id !== expectedSourceId && expectedSourceId) {
+          engine.clearStandby();
+          sourceTransitionPendingRef.current = false;
+          return false;
         }
-      } else {
-        const ranked = [...candidatePool].sort(
-          (a, b) =>
-            Number(b.sameLang) - Number(a.sameLang) ||
-            b.rank - a.rank ||
-            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode))
-        );
-        next = ranked[0]?.i;
-      }
 
-      if (next !== undefined) {
-        if (reason === 'error' && manualSourceSelectionPending.current) {
-          manualSourceSelectionPending.current = false;
-          const failedSource = current;
-          const fallbackSource = sources[next];
-          const failedLabel = failedSource
-            ? `${failedSource.serverName} ${failedSource.quality}`.trim()
-            : 'Selected source';
-          const fallbackLabel = fallbackSource
-            ? `${fallbackSource.serverName} ${fallbackSource.quality}`.trim()
-            : 'another source';
-          setSourceFallbackNotice(`${failedLabel} Failed, fell back to ${fallbackLabel}`);
-          if (sourceNoticeTimer.current !== null) {
-            window.clearTimeout(sourceNoticeTimer.current);
-          }
-          sourceNoticeTimer.current = window.setTimeout(() => {
-            setSourceFallbackNotice('');
-            sourceNoticeTimer.current = null;
-          }, 7000);
+        const oldHls = hls.current;
+        const promotedVideo = await engine.commitStandby();
+        video.current = promotedVideo;
+        oldHls?.destroy();
+        hls.current = engine.activeHls;
+        liveVideo.onerror = null;
+        liveVideo.pause();
+        promotedVideo.onerror = () => { void transitionSource(target.id, 'error'); };
+        if (hls.current) {
+          hls.current.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) void transitionSource(target.id, 'error');
+          });
         }
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        handoffSourceUrlRef.current = target.url;
+        sourceSwitchPosition.current = null;
         lastAdaptiveSwitch.current = Date.now();
         lowBufferSamples.current = 0;
         healthyBufferSince.current = 0;
         stallCount.current = 0;
-        if (qualityModeRef.current === 'manual') {
-          qualityModeRef.current = 'auto';
-          setQuality('Auto');
-        }
-        setBusy(true);
-        setActive(next);
-        return true;
-      }
-
-      if (reason === 'error') {
+        setActiveDeckId(engine.activeDeckId);
+        setActive(targetIndex);
         setBusy(false);
-        setErrorMessage(unavailableMessage());
+        setErrorMessage('');
+        setStarted(true);
+        setPlaying(wasPlaying || !wasBusy);
+        setDuration(promotedVideo.duration || 0);
+        setClock(promotedVideo.currentTime || 0);
+        lastTelemetryPosition.current = promotedVideo.currentTime || 0;
+        manualHlsAudioTrack.current = null;
+        const promotedHls = hls.current;
+        highestHlsLevel.current = promotedHls?.levels?.length
+          ? promotedHls.levels.reduce((best, level, index, levels) =>
+              (level.height || 0) > (levels[best]?.height || 0) ? index : best, 0)
+          : -1;
+        if (promotedHls?.audioTracks?.length) {
+          const optimal = selectOptimalHlsAudioTrack(promotedHls.audioTracks, audioCapsRef.current, targetLanguage);
+          if (optimal >= 0) promotedHls.audioTrack = optimal;
+          setHlsAudioTracks(normalizeHlsAudioTracks(promotedHls.audioTracks, promotedHls.audioTrack, audioCapsRef.current));
+        } else {
+          setHlsAudioTracks([]);
+        }
+        dspRef.current?.destroy();
+        dspRef.current = null;
+        setDspStatus(corsBlockedUrls.current.has(target.url) ? 'native-fallback' : 'pending');
+        window.setTimeout(() => ensureDspEngaged(), 0);
+        sourceTransitionPendingRef.current = false;
+        backgroundQualitySwitchRef.current = false;
+        engine.clearStandby();
+        return true;
+      } catch {
+        engine.clearStandby();
+        sourceTransitionPendingRef.current = false;
+        return false;
       }
-      return false;
     },
-    [active, sources, unavailableMessage]
+    [active, sources, busy, ensureDspEngaged]
   );
 
+  const transitionSource = useCallback(
+    async (failedId: string, reason: 'downgrade' | 'error') => {
+      const current = sources[active];
+      const currentRank = qualityRank(current?.quality);
+      const targetLang = activeLanguageRef.current || current?.languageCode || 'en';
+      if (reason === 'error') failed.current.add(failedId);
+      else { downgraded.current.add(failedId); hasDowngraded.current = true; }
+
+      const pool = sources.map((s, i) => ({
+        s, i, rank: qualityRank(s.quality),
+        sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
+        compatibleLang: sourceMatchesLanguage(s, targetLang),
+      })).filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
+      let candidatePool = pool.filter(x => x.compatibleLang);
+      if (!candidatePool.length && reason === 'error') candidatePool = pool;
+      const ranked = reason === 'downgrade'
+        ? candidatePool.filter(x => currentRank > 0 && x.rank > 0 && x.rank < currentRank)
+            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
+        : [...candidatePool].sort((a, b) => Number(b.sameLang) - Number(a.sameLang) || b.rank - a.rank ||
+            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode)));
+      const fallbackRanked = reason === 'downgrade' && !ranked.length
+        ? candidatePool.filter(x => currentRank <= 0 || x.rank <= currentRank)
+            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
+        : ranked;
+      const candidate = fallbackRanked[0];
+      if (!candidate) {
+        if (reason === 'error') { setBusy(false); setErrorMessage(unavailableMessage()); }
+        return false;
+      }
+
+      if (reason === 'error' && manualSourceSelectionPending.current) {
+        manualSourceSelectionPending.current = false;
+        const failedLabel = current ? (current.serverName + ' ' + current.quality).trim() : 'Selected source';
+        const fallbackLabel = (candidate.s.serverName + ' ' + candidate.s.quality).trim();
+        setSourceFallbackNotice(failedLabel + ' Failed, fell back to ' + fallbackLabel);
+        if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
+        sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
+      }
+      lastAdaptiveSwitch.current = Date.now();
+      lowBufferSamples.current = 0;
+      healthyBufferSince.current = 0;
+      stallCount.current = 0;
+      const switched = await handoffToSource(candidate.i, current?.id);
+      if (switched && qualityModeRef.current === 'manual') { qualityModeRef.current = 'auto'; setQuality('Auto'); }
+      if (!switched && reason === 'error') {
+        // The failed deck may no longer be usable. Fall back to the legacy active-deck loader
+        // only after the verified standby attempt has failed.
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        setBusy(true);
+        setActive(candidate.i);
+        return true;
+      }
+      return switched;
+    },
+    [active, sources, unavailableMessage, handoffToSource]
+  );
   // Discover sources incrementally over the MSA WebSocket. The legacy HTTP
   // catalogue remains a fallback for deployments where WebSockets are unavailable.
   useEffect(() => {
