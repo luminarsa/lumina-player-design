@@ -827,8 +827,8 @@ export default function App() {
             return;
           }
 
-          // Merge the HTTP fallback into any WebSocket results that arrived while
-          // the request was in flight. Never replace a source already selected or playing.
+          // Merge HTTP results into any WebSocket results received during the
+          // fallback request. Never replace a source already selected or playing.
           publishSources(normalized.streams);
           publishSubtitles(normalized.subtitles);
           failed.current.clear();
@@ -839,32 +839,6 @@ export default function App() {
           upgradeProbeInFlight.current = false;
           manualSourceSelectionPending.current = false;
           qualityModeRef.current = 'auto';
-          setBusy(false);
-          setErrorMessage('');
-
-          }
-
-          const ordered = orderSources(normalized.streams);
-          accumulatedSources = ordered;
-          accumulatedSubtitles = normalized.subtitles;
-          failed.current.clear();
-          failedUrls.current.clear();
-          downgraded.current.clear();
-          hasDowngraded.current = false;
-          upgradeAttempted.current.clear();
-          upgradeProbeInFlight.current = false;
-          manualSourceSelectionPending.current = false;
-          qualityModeRef.current = 'auto';
-          const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
-          const initialIndex = englishIndex >= 0 ? englishIndex : 0;
-          const initialLang = englishIndex >= 0 ? 'en' : (ordered[initialIndex].languageCode || 'en');
-          activeLanguageRef.current = initialLang;
-          setSources(ordered);
-          setActive(initialIndex);
-          setQuality('Auto');
-          setSubs(normalized.subtitles);
-          const enSub = findBestSubtitleIndex(normalized.subtitles, 'en');
-          setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(normalized.subtitles, initialLang));
           setBusy(false);
           setErrorMessage('');
           return;
