@@ -374,6 +374,7 @@ export default function App() {
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const [qualityProbeTick, setQualityProbeTick] = useState(0);
   const playbackStartedRef = useRef(false);
   const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
   const [controlsVisible, setControlsVisible] = useState(false);
@@ -1026,6 +1027,13 @@ export default function App() {
       setClock(v.currentTime || 0);
       const rank = resolutionRankFromDimensions(v.videoWidth, v.videoHeight);
       setPlaybackResolution(rank > 0 ? `${formatQualityLabel(rank)} · ${source.serverName}` : `${formatQualityLabel(source.quality)} · ${source.serverName}`);
+      manualHlsAudioTrack.current = null;
+      lowBufferSamples.current = 0;
+      stallCount.current = 0;
+      highestHlsLevel.current = promotedHls?.levels?.length
+        ? promotedHls.levels.reduce((best, level, index, levels) =>
+            (level.height || 0) > (levels[best]?.height || 0) ? index : best, 0)
+        : -1;
       if (promotedHls?.audioTracks?.length) {
         const optimal = selectOptimalHlsAudioTrack(promotedHls.audioTracks, audioCapsRef.current, activeLanguageRef.current);
         if (optimal >= 0) promotedHls.audioTrack = optimal;
@@ -1490,7 +1498,10 @@ export default function App() {
       }
     }
     // Do not compete with a stream that is already running low on buffer.
-    if (activeBufferAhead < 8) return;
+    if (activeBufferAhead < 8) {
+      const retryTimer = window.setTimeout(() => setQualityProbeTick(tick => tick + 1), 5000);
+      return () => window.clearTimeout(retryTimer);
+    }
 
     const currentRank = qualityRank(source.quality);
     const targetLang = activeLanguageRef.current || source.languageCode || 'en';
@@ -1584,6 +1595,7 @@ export default function App() {
         video.current = promotedVideo;
         oldHls?.destroy();
         hls.current = engine.activeHls;
+        oldVideo.onerror = null;
         oldVideo.pause();
         promotedVideo.onerror = () => transitionSource(selected!.item.id, 'error');
         if (hls.current) {
@@ -1601,6 +1613,7 @@ export default function App() {
         setPlaying(true);
         setDuration(promotedVideo.duration || 0);
         setClock(promotedVideo.currentTime || 0);
+        lastTelemetryPosition.current = promotedVideo.currentTime || 0;
       } catch {
         engine.clearStandby();
         sourceTransitionPendingRef.current = false;
@@ -1612,7 +1625,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [started, busy, playing, active, source, sources]);
+  }, [started, busy, playing, active, source, sources, qualityProbeTick]);
 
 
 
@@ -2323,6 +2336,11 @@ export default function App() {
     },
     onDurationChange: event => {
       if (event.currentTarget === video.current) setDuration(event.currentTarget.duration || 0);
+    },
+    onResize: event => {
+      if (event.currentTarget !== video.current) return;
+      const rank = resolutionRankFromDimensions(event.currentTarget.videoWidth, event.currentTarget.videoHeight);
+      if (rank > 0 && source) setPlaybackResolution(`${formatQualityLabel(rank)} · ${source.serverName}`);
     },
     onPlay: event => {
       if (event.currentTarget !== video.current) return;
