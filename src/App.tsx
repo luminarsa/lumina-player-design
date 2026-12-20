@@ -1472,15 +1472,12 @@ export default function App() {
     };
   }, [active, source?.url, videoKey, transitionSource, autoplay]);
 
-  // Once playback is stable, verify higher-quality sources off-screen. The current
-  // video remains untouched until a candidate has actually started playing.
+  // Verify and prepare higher-quality sources on the persistent standby deck.
+  // The visible deck keeps playing until the standby deck proves playback at
+  // the current playhead and is promoted successfully.
   useEffect(() => {
-    // Do not replace the active media source during playback. The current
-    // single-deck engine must detach/re-attach the visible video element for an
-    // external source change, which creates the repeated stop/start hiccups.
-    // Keep discovering and listing sources, but reserve cross-source selection
-    // for startup, explicit user selection, or fatal active-source failure.
-    if (!started || busy || !playing || playbackStartedRef.current || qualityModeRef.current !== 'auto' || !source) return;
+    const engine = dualDeckRef.current;
+    if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source || !engine) return;
     if (upgradeProbeInFlight.current) return;
 
     const currentRank = qualityRank(source.quality);
@@ -1493,29 +1490,32 @@ export default function App() {
     ];
     const currentVideoCodec = String(currentLevel?.videoCodec || '').toLowerCase();
     const currentAudioCodec = String(currentLevel?.audioCodec || '').toLowerCase();
+
     const candidates = sources
       .map((item, index) => {
         const format = isHlsUrl(item.url, item.mimeType, item.sourceType)
           ? 'hls'
           : isMp4Url(item.url, item.mimeType, item.sourceType) ? 'mp4' : 'other';
-        const sameFormat = format === currentFormat;
         const declaredCodec = String(item.mimeType || '').toLowerCase();
         const sameCodec = !!currentVideoCodec &&
           declaredCodec.includes(currentVideoCodec) &&
           (!currentAudioCodec || declaredCodec.includes(currentAudioCodec));
-        return { item, index, rank: qualityRank(item.quality), format, sameFormat, sameCodec };
+        const rank = qualityRank(item.quality);
+        const middleGround = rank >= 1080 && rank <= 1440;
+        return { item, index, rank, format, sameFormat: format === currentFormat, sameCodec, middleGround };
       })
-      .filter(x =>
-        x.index !== active &&
-        x.rank > currentRank &&
-        sourceMatchesLanguage(x.item, targetLang) &&
-        !failed.current.has(x.item.id) &&
-        !downgraded.current.has(x.item.id) &&
-        !upgradeAttempted.current.has(x.item.id)
+      .filter(candidate =>
+        candidate.index !== active &&
+        candidate.rank > currentRank &&
+        sourceMatchesLanguage(candidate.item, targetLang) &&
+        !failed.current.has(candidate.item.id) &&
+        !downgraded.current.has(candidate.item.id) &&
+        !upgradeAttempted.current.has(candidate.item.id)
       )
       .sort((a, b) =>
-        Number(b.sameFormat) - Number(a.sameFormat) ||
         Number(b.sameCodec) - Number(a.sameCodec) ||
+        Number(b.sameFormat) - Number(a.sameFormat) ||
+        Number(b.middleGround) - Number(a.middleGround) ||
         a.rank - b.rank
       );
 
@@ -1525,57 +1525,67 @@ export default function App() {
 
     (async () => {
       try {
-        const verified: Array<{
-          candidate: (typeof candidates)[number];
-          result: SourceProbeResult;
-          codecMatch: boolean;
-        }> = [];
+        const liveVideo = video.current;
+        if (!liveVideo) return;
+        const livePosition = liveVideo.currentTime || 0;
+        let selected: (typeof candidates)[number] | null = null;
 
-        // Probe replacements away from the live video at the current playhead.
-        // A manifest or URL response alone is not evidence that the stream works.
-        for (const candidate of candidates.slice(0, 3)) {
+        for (const candidate of candidates.slice(0, 4)) {
           if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
           upgradeAttempted.current.add(candidate.item.id);
-          const livePosition = video.current?.currentTime || 0;
-          const result = await probeSourceInBackground(candidate.item, livePosition, 10000);
-          if (cancelled) break;
-          if (!result.playable) continue;
 
-          const codecMatch =
-            (!currentVideoCodec || result.videoCodec === currentVideoCodec) &&
-            (!currentAudioCodec || result.audioCodec === currentAudioCodec);
-          verified.push({ candidate, result, codecMatch });
+          // This is not an off-screen disposable probe: the same standby deck
+          // that is tested is retained for the eventual handoff.
+          const result = await engine.prepareStandby(candidate.item, livePosition);
+          if (cancelled) {
+            engine.clearStandby();
+            break;
+          }
+          if (!result.playable) {
+            engine.clearStandby();
+            continue;
+          }
 
-          // Keep testing same-format alternatives if this playable candidate
-          // advertises a different codec from the currently playing stream.
-          if (candidate.sameFormat && codecMatch) break;
+          selected = candidate;
+          break;
         }
 
-        if (cancelled || !verified.length) return;
-        const selected = [...verified].sort((a, b) =>
-          Number(b.candidate.sameFormat) - Number(a.candidate.sameFormat) ||
-          Number(b.codecMatch) - Number(a.codecMatch) ||
-          a.candidate.rank - b.candidate.rank
-        )[0].candidate;
-
-        const liveVideo = video.current;
         if (
-          liveVideo &&
-          qualityModeRef.current === 'auto' &&
-          sources[active]?.id === source.id &&
-          playing
+          cancelled ||
+          !selected ||
+          video.current !== liveVideo ||
+          qualityModeRef.current !== 'auto' ||
+          sources[active]?.id !== source.id ||
+          !playing
         ) {
-          // Keep the current audio language; automatic quality upgrades never
-          // silently change the language selected for the active playback.
-          sourceSwitchPosition.current = liveVideo.currentTime || 0;
-          lastAdaptiveSwitch.current = Date.now();
-          // The old source remains active until the replacement has passed its
-          // off-screen playback test. Do not show the full-screen startup overlay.
-          sourceTransitionPendingRef.current = true;
-          backgroundQualitySwitchRef.current = true;
-          setBusy(false);
-          setActive(selected.index);
+          if (!selected) engine.clearStandby();
+          return;
         }
+
+        const oldHls = hls.current;
+        const oldVideo = liveVideo;
+        sourceTransitionPendingRef.current = true;
+        const promotedVideo = await engine.commitStandby();
+
+        // Transfer ownership before pausing the old element so its pause event
+        // cannot be mistaken for a user pause by the active-deck event handlers.
+        video.current = promotedVideo;
+        oldHls?.destroy();
+        hls.current = engine.activeHls;
+        oldVideo.pause();
+        handoffSourceUrlRef.current = selected.item.url;
+        sourceSwitchPosition.current = null;
+        lastAdaptiveSwitch.current = Date.now();
+        setActiveDeckId(engine.activeDeckId);
+        setActive(selected.index);
+        setBusy(false);
+        setStarted(true);
+        setPlaying(true);
+        setDuration(promotedVideo.duration || 0);
+        setClock(promotedVideo.currentTime || 0);
+      } catch {
+        engine.clearStandby();
+        sourceTransitionPendingRef.current = false;
       } finally {
         upgradeProbeInFlight.current = false;
       }
@@ -1585,6 +1595,8 @@ export default function App() {
       cancelled = true;
     };
   }, [started, busy, playing, active, source, sources]);
+
+
 
   // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
   useEffect(() => {
