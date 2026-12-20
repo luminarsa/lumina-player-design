@@ -280,14 +280,19 @@ function isSrtSubtitle(track: SubtitleTrack): boolean {
 }
 
 function convertSrtToVtt(raw: string): string {
-  const clean = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const clean = raw.replace(/^\uFEFF/, '').replace(/\r
+?/g, '
+');
   const converted = clean
     .replace(/^\s*\d+\s*$/gm, '')
     .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, (_, time, ms) => {
       const padded = time.length === 7 ? '0' + time : time;
       return `${padded}.${ms}`;
     });
-  return 'WEBVTT\n\n' + converted.trim() + '\n';
+  return 'WEBVTT
+
+' + converted.trim() + '
+';
 }
 
 function findBestSubtitleIndex(subtitles: SubtitleTrack[], languageCode: string): number {
@@ -1179,7 +1184,8 @@ export default function App() {
     v.addEventListener('loadeddata', updateResolution);
     v.addEventListener('resize', updateResolution);
     v.addEventListener('playing', updateResolution);
-    v.addEventListener('seeked', ready);\n    v.addEventListener('canplay', ready);
+    v.addEventListener('seeked', ready);
+    v.addEventListener('canplay', ready);
     v.addEventListener('canplaythrough', ready);
     v.addEventListener('progress', ready);
 
@@ -1386,7 +1392,8 @@ export default function App() {
       window.clearTimeout(startupTimeout);
       hls.current?.destroy();
       hls.current = null;
-      v.removeEventListener('seeked', ready);\n      v.removeEventListener('canplay', ready);
+      v.removeEventListener('seeked', ready);
+      v.removeEventListener('canplay', ready);
       v.removeEventListener('canplaythrough', ready);
       v.removeEventListener('progress', ready);
       v.removeEventListener('loadedmetadata', updateResolution);
@@ -1445,31 +1452,55 @@ export default function App() {
 
     (async () => {
       try {
-        for (const candidate of candidates) {
+        const verified: Array<{
+          candidate: (typeof candidates)[number];
+          result: SourceProbeResult;
+          codecMatch: boolean;
+        }> = [];
+
+        // Probe replacements away from the live video at the current playhead.
+        // A manifest or URL response alone is not evidence that the stream works.
+        for (const candidate of candidates.slice(0, 3)) {
           if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
           upgradeAttempted.current.add(candidate.item.id);
-          const livePosition = video.current?.currentTime || 0;\n          const result = await probeSourceInBackground(candidate.item, livePosition, 10000);
+          const livePosition = video.current?.currentTime || 0;
+          const result = await probeSourceInBackground(candidate.item, livePosition, 10000);
           if (cancelled) break;
           if (!result.playable) continue;
 
-          const liveVideo = video.current;
-          if (
-            liveVideo &&
-            qualityModeRef.current === 'auto' &&
-            sources[active]?.id === source.id &&
-            playing
-          ) {
-            // Keep the user's current audio language. Language changes are explicit;
-            // automatic quality upgrades only consider that same language.
-            sourceSwitchPosition.current = liveVideo.currentTime || 0;
-            lastAdaptiveSwitch.current = Date.now();
-            // Candidate was already proven playable in the background. Keep the
-            // playback UI out of its loading state during an automatic quality step.
-            backgroundQualitySwitchRef.current = true;
-            setBusy(false);
-            setActive(candidate.index);
-            break;
-          }
+          const codecMatch =
+            (!currentVideoCodec || result.videoCodec === currentVideoCodec) &&
+            (!currentAudioCodec || result.audioCodec === currentAudioCodec);
+          verified.push({ candidate, result, codecMatch });
+
+          // Keep testing same-format alternatives if this playable candidate
+          // advertises a different codec from the currently playing stream.
+          if (candidate.sameFormat && codecMatch) break;
+        }
+
+        if (cancelled || !verified.length) return;
+        const selected = [...verified].sort((a, b) =>
+          Number(b.candidate.sameFormat) - Number(a.candidate.sameFormat) ||
+          Number(b.codecMatch) - Number(a.codecMatch) ||
+          a.candidate.rank - b.candidate.rank
+        )[0].candidate;
+
+        const liveVideo = video.current;
+        if (
+          liveVideo &&
+          qualityModeRef.current === 'auto' &&
+          sources[active]?.id === source.id &&
+          playing
+        ) {
+          // Keep the current audio language; automatic quality upgrades never
+          // silently change the language selected for the active playback.
+          sourceSwitchPosition.current = liveVideo.currentTime || 0;
+          lastAdaptiveSwitch.current = Date.now();
+          // The old source remains active until the replacement has passed its
+          // off-screen playback test. Do not show the full-screen startup overlay.
+          backgroundQualitySwitchRef.current = true;
+          setBusy(false);
+          setActive(selected.index);
         }
       } finally {
         upgradeProbeInFlight.current = false;
