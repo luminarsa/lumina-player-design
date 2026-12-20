@@ -835,3 +835,8 @@ input[type=range]{accent-color:var(--accent)}
 @media(prefers-reduced-motion:reduce){
   .source-fallback-notice{animation:none}
 }
+
+/* Two persistent video decks share the existing player surface. The inactive
+   deck remains mounted and decodes off-screen without changing the player UI. */
+.video.video-active{opacity:1;z-index:0;pointer-events:auto}
+.video.video-standby{opacity:0;z-index:0;pointer-events:none}

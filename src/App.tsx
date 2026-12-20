@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, VideoHTMLAttributes } from 'react';
 import Hls from 'hls.js';
 import {
   Play,
@@ -29,6 +29,7 @@ import {
   type AudioProfileId,
 } from './lib/audioDsp';
 import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
+import { DualDeckPlaybackEngine } from './lib/dualDeckPlayback';
 import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
@@ -118,165 +119,6 @@ function applyHlsRequestHeaders(xhr: XMLHttpRequest, headers?: Record<string, st
 }
 
 
-type SourceProbeResult = {
-  playable: boolean;
-  width: number;
-  height: number;
-  format: 'hls' | 'mp4' | 'other';
-  videoCodec: string;
-  audioCodec: string;
-  bufferAhead: number;
-};
-
-// Validate a replacement independently at the *current* playhead. A URL,
-// manifest response, or one decoded frame is not enough: require sustained
-// playback and a small forward buffer before allowing a source transition.
-function probeSourceInBackground(
-  source: StreamSource,
-  position = 0,
-  timeoutMs = 10000
-): Promise<SourceProbeResult> {
-  return new Promise(resolve => {
-    const probe = document.createElement('video');
-    probe.muted = true;
-    probe.defaultMuted = true;
-    probe.playsInline = true;
-    probe.preload = 'auto';
-    probe.style.position = 'fixed';
-    probe.style.width = '2px';
-    probe.style.height = '2px';
-    probe.style.opacity = '0';
-    probe.style.pointerEvents = 'none';
-    probe.style.left = '-10000px';
-    document.body.appendChild(probe);
-
-    const format: SourceProbeResult['format'] =
-      isHlsUrl(source.url, source.mimeType, source.sourceType) ? 'hls' :
-      isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
-    let settled = false;
-    let engine: Hls | null = null;
-    let videoCodec = '';
-    let audioCodec = '';
-    let stableTimer: number | null = null;
-    let targetSeeked = false;
-
-    const getBufferAhead = () => {
-      for (let i = 0; i < probe.buffered.length; i++) {
-        if (position >= probe.buffered.start(i) - 0.25 && position <= probe.buffered.end(i)) {
-          return Math.max(0, probe.buffered.end(i) - probe.currentTime);
-        }
-      }
-      return 0;
-    };
-
-    const finish = (playable: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeout);
-      if (stableTimer !== null) window.clearTimeout(stableTimer);
-      probe.removeEventListener('playing', onPlaying);
-      probe.removeEventListener('error', onError);
-      probe.removeEventListener('seeked', onSeeked);
-      probe.removeEventListener('canplay', onCanPlay);
-      probe.removeEventListener('loadedmetadata', onMetadata);
-      engine?.destroy();
-      engine = null;
-      const result = {
-        playable,
-        width: probe.videoWidth || 0,
-        height: probe.videoHeight || 0,
-        format,
-        videoCodec,
-        audioCodec,
-        bufferAhead: getBufferAhead(),
-      };
-      probe.pause();
-      probe.removeAttribute('src');
-      probe.replaceChildren();
-      probe.load();
-      probe.remove();
-      resolve(result);
-    };
-
-    const onError = () => finish(false);
-    const onSeeked = () => {
-      targetSeeked = true;
-      if (probe.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) void probe.play().catch(() => finish(false));
-    };
-    const onCanPlay = () => {
-      if (targetSeeked) void probe.play().catch(() => finish(false));
-    };
-    const onMetadata = () => {
-      if (!Number.isFinite(probe.duration) || probe.duration <= 0) return;
-      const target = Math.min(Math.max(0, position), Math.max(0, probe.duration - 0.5));
-      if (target > 1 && Math.abs(probe.currentTime - target) > 1) {
-        try {
-          probe.currentTime = target;
-          return;
-        } catch {
-          // If the candidate cannot seek to the live playhead, it is not a safe upgrade.
-          finish(false);
-          return;
-        }
-      }
-      targetSeeked = true;
-      void probe.play().catch(() => finish(false));
-    };
-    const onPlaying = () => {
-      if (probe.videoWidth <= 0 || probe.videoHeight <= 0 || !targetSeeked) return;
-      if (stableTimer !== null) return;
-      // A short sustained-play window filters out manifests that open but cannot
-      // deliver the next media segment at the current playback position.
-      stableTimer = window.setTimeout(() => {
-        const ahead = getBufferAhead();
-        finish(
-          !probe.error &&
-          probe.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
-          probe.videoWidth > 0 &&
-          probe.videoHeight > 0 &&
-          (ahead >= 0.75 || probe.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA)
-        );
-      }, 1600);
-    };
-    const timeout = window.setTimeout(() => finish(false), timeoutMs);
-
-    probe.addEventListener('playing', onPlaying);
-    probe.addEventListener('error', onError);
-    probe.addEventListener('seeked', onSeeked);
-    probe.addEventListener('canplay', onCanPlay);
-    probe.addEventListener('loadedmetadata', onMetadata);
-
-    if (format === 'hls' && Hls.isSupported()) {
-      engine = new Hls({
-        enableWorker: true,
-        capLevelToPlayerSize: false,
-        startLevel: -1,
-        manifestLoadingTimeOut: 6000,
-        fragLoadingTimeOut: 7000,
-        xhrSetup: (xhr: XMLHttpRequest) => applyHlsRequestHeaders(xhr, source.headers),
-      });
-      engine.on(Hls.Events.MANIFEST_PARSED, () => {
-        const level = engine?.levels?.find(item => item.videoCodec || item.audioCodec);
-        videoCodec = String(level?.videoCodec || '').toLowerCase();
-        audioCodec = String(level?.audioCodec || '').toLowerCase();
-        if (position > 1) engine?.startLoad(position);
-      });
-      engine.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) finish(false);
-      });
-      engine.attachMedia(probe);
-      engine.on(Hls.Events.MEDIA_ATTACHED, () => engine?.loadSource(source.url));
-    } else {
-      if (format === 'hls' && !probe.canPlayType('application/vnd.apple.mpegurl')) {
-        finish(false);
-        return;
-      }
-      probe.src = source.url;
-      probe.load();
-    }
-  });
-}
-
 function isSrtSubtitle(track: SubtitleTrack): boolean {
   if ((track.format || '').toLowerCase().includes('srt')) return true;
   if (/\.srt(?:[?#&]|$)/i.test(track.url)) return true;
@@ -318,7 +160,12 @@ export default function App() {
   });
   const id = resolvedId;
 
-  const video = useRef<HTMLVideoElement>(null);
+  const video = useRef<HTMLVideoElement | null>(null);
+  const videoDeckA = useRef<HTMLVideoElement | null>(null);
+  const videoDeckB = useRef<HTMLVideoElement | null>(null);
+  const dualDeckRef = useRef<DualDeckPlaybackEngine | null>(null);
+  const handoffSourceUrlRef = useRef<string | null>(null);
+  const [activeDeckId, setActiveDeckId] = useState<0 | 1>(0);
   const hls = useRef<Hls | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   const corsBlockedUrls = useRef<Set<string>>(new Set());
@@ -350,8 +197,10 @@ export default function App() {
   const activeLanguageRef = useRef<string>('en');
   const manualSourceSelectionPending = useRef(false);
   const upgradeProbeInFlight = useRef(false);
+  const sourceHandoffInFlight = useRef(false);
   const backgroundQualitySwitchRef = useRef(false);
   const sourceTransitionPendingRef = useRef(false);
+  const transitionSourceRef = useRef<(failedId: string, reason: 'downgrade' | 'error') => void>(() => {});
   const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
@@ -368,6 +217,7 @@ export default function App() {
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const [qualityProbeTick, setQualityProbeTick] = useState(0);
   const playbackStartedRef = useRef(false);
   const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
   const [controlsVisible, setControlsVisible] = useState(false);
@@ -420,6 +270,27 @@ export default function App() {
   const accentCss = '#' + (/^[0-9a-f]{3,8}$/i.test(accentColor) ? accentColor : 'ffffff');
   const title = meta.title || requestedTitle;
   const summary = type === 'tv' ? meta.episodeOverview || meta.overview : meta.overview;
+
+  // Keep both media elements mounted for the lifetime of the player. The
+  // current source engine continues to own the active deck; the dual-deck
+  // controller prepares and verifies candidates on the inactive deck.
+  useEffect(() => {
+    const first = videoDeckA.current;
+    const second = videoDeckB.current;
+    if (!first || !second) return;
+    const engine = new DualDeckPlaybackEngine(first, second, {
+      verificationTimeoutMs: 14000,
+      stablePlaybackMs: 1200,
+      minimumBufferSeconds: 1,
+    });
+    dualDeckRef.current = engine;
+    setActiveDeckId(0);
+    video.current = first;
+    return () => {
+      if (dualDeckRef.current === engine) dualDeckRef.current = null;
+      engine.destroy();
+    };
+  }, [videoKey]);
 
   // Probe browser/OS audio capabilities once on mount
   useEffect(() => {
@@ -527,101 +398,152 @@ export default function App() {
     [type, currentEpisode, title]
   );
 
-  const transitionSource = useCallback(
-    (failedId: string, reason: 'downgrade' | 'error') => {
-      const current = sources[active];
-      const currentRank = qualityRank(current?.quality);
-      const targetLang = activeLanguageRef.current || current?.languageCode || 'en';
+  const handoffToSource = useCallback(
+    async (targetIndex: number, expectedSourceId?: string) => {
+      const engine = dualDeckRef.current;
+      const liveVideo = video.current;
+      const target = sources[targetIndex];
+      if (!engine || !liveVideo || !target || targetIndex === active || sourceHandoffInFlight.current) return false;
+      if (expectedSourceId && sources[active]?.id !== expectedSourceId) return false;
 
-      if (reason === 'error') {
-        failed.current.add(failedId);
-      } else {
-        downgraded.current.add(failedId);
-        hasDowngraded.current = true;
-      }
-
-      const pool = sources
-        .map((s, i) => ({
-          s,
-          i,
-          rank: qualityRank(s.quality),
-          sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
-          compatibleLang: sourceMatchesLanguage(s, targetLang),
-        }))
-        .filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
-
-      const langPool = pool.filter(x => x.compatibleLang);
-      let candidatePool = langPool;
-      if (!candidatePool.length && reason === 'error') {
-        candidatePool = pool;
-      }
-
-      let next: number | undefined;
-      if (reason === 'downgrade') {
-        const strictlyLower = candidatePool
-          .filter(x => (currentRank > 0 ? x.rank > 0 && x.rank < currentRank : false))
-          .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
-
-        if (strictlyLower.length) {
-          next = strictlyLower[0].i;
-        } else {
-          const sameOrLower = candidatePool
-            .filter(x => currentRank <= 0 || x.rank <= currentRank)
-            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang));
-          next = sameOrLower[0]?.i;
+      const livePosition = liveVideo.currentTime || 0;
+      const targetLanguage = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
+      const wasPlaying = !liveVideo.paused || playing;
+      sourceHandoffInFlight.current = true;
+      try {
+        // Startup and automatic-upgrade probes share the same standby deck.
+        // Let an in-flight probe observe cancellation and release that deck
+        // before manual selection or recovery starts its own verification.
+        let waitCount = 0;
+        while (upgradeProbeInFlight.current && waitCount < 150) {
+          await new Promise<void>(resolve => window.setTimeout(resolve, 100));
+          waitCount += 1;
         }
-      } else {
-        const ranked = [...candidatePool].sort(
-          (a, b) =>
-            Number(b.sameLang) - Number(a.sameLang) ||
-            b.rank - a.rank ||
-            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode))
-        );
-        next = ranked[0]?.i;
-      }
-
-      if (next !== undefined) {
-        if (reason === 'error' && manualSourceSelectionPending.current) {
-          manualSourceSelectionPending.current = false;
-          const failedSource = current;
-          const fallbackSource = sources[next];
-          const failedLabel = failedSource
-            ? `${failedSource.serverName} ${failedSource.quality}`.trim()
-            : 'Selected source';
-          const fallbackLabel = fallbackSource
-            ? `${fallbackSource.serverName} ${fallbackSource.quality}`.trim()
-            : 'another source';
-          setSourceFallbackNotice(`${failedLabel} Failed, fell back to ${fallbackLabel}`);
-          if (sourceNoticeTimer.current !== null) {
-            window.clearTimeout(sourceNoticeTimer.current);
-          }
-          sourceNoticeTimer.current = window.setTimeout(() => {
-            setSourceFallbackNotice('');
-            sourceNoticeTimer.current = null;
-          }, 7000);
+        if (upgradeProbeInFlight.current) return false;
+        sourceTransitionPendingRef.current = true;
+        const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
+        if (!probe.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
+          engine.clearStandby();
+          sourceTransitionPendingRef.current = false;
+          return false;
         }
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
+
+        const promotedVideo = await engine.commitStandby(wasPlaying);
+        video.current = promotedVideo;
+        hls.current = engine.activeHls;
+        liveVideo.onerror = null;
+        liveVideo.pause();
+        promotedVideo.onerror = () => { void transitionSourceRef.current(target.id, 'error'); };
+        if (hls.current) {
+          hls.current.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) void transitionSourceRef.current(target.id, 'error');
+          });
+        }
+        handoffSourceUrlRef.current = target.url;
+        sourceSwitchPosition.current = null;
         lastAdaptiveSwitch.current = Date.now();
         lowBufferSamples.current = 0;
         healthyBufferSince.current = 0;
         stallCount.current = 0;
-        if (qualityModeRef.current === 'manual') {
-          qualityModeRef.current = 'auto';
-          setQuality('Auto');
+        activeLanguageRef.current = targetLanguage;
+        setActiveDeckId(engine.activeDeckId);
+        setActive(targetIndex);
+        setBusy(false);
+        setErrorMessage('');
+        setStarted(true);
+        setPlaying(wasPlaying);
+        setDuration(promotedVideo.duration || 0);
+        setClock(promotedVideo.currentTime || 0);
+        lastTelemetryPosition.current = promotedVideo.currentTime || 0;
+        manualHlsAudioTrack.current = null;
+        const promotedHls = hls.current;
+        highestHlsLevel.current = promotedHls?.levels?.length
+          ? promotedHls.levels.reduce((best, level, index, levels) =>
+              (level.height || 0) > (levels[best]?.height || 0) ? index : best, 0)
+          : -1;
+        if (promotedHls?.audioTracks?.length) {
+          const optimal = selectOptimalHlsAudioTrack(promotedHls.audioTracks, audioCapsRef.current, targetLanguage);
+          if (optimal >= 0) promotedHls.audioTrack = optimal;
+          setHlsAudioTracks(normalizeHlsAudioTracks(promotedHls.audioTracks, promotedHls.audioTrack, audioCapsRef.current));
+        } else {
+          setHlsAudioTracks([]);
         }
-        setBusy(true);
-        setActive(next);
+        sourceTransitionPendingRef.current = false;
+        manualSourceSelectionPending.current = false;
+        backgroundQualitySwitchRef.current = false;
+        engine.clearStandby();
         return true;
+      } catch {
+        engine.clearStandby();
+        sourceTransitionPendingRef.current = false;
+        return false;
+      } finally {
+        sourceHandoffInFlight.current = false;
+      }
+    },
+    [active, sources, playing]
+  );
+
+  const transitionSource = useCallback(
+    async (failedId: string, reason: 'downgrade' | 'error') => {
+      const current = sources[active];
+      const currentRank = qualityRank(current?.quality);
+      const targetLang = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
+      if (reason === 'error') failed.current.add(failedId);
+      else { downgraded.current.add(failedId); hasDowngraded.current = true; }
+
+      const pool = sources.map((s, i) => ({
+        s, i, rank: qualityRank(s.quality),
+        sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
+        compatibleLang: sourceMatchesLanguage(s, targetLang),
+      })).filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
+      let candidatePool = pool.filter(x => x.compatibleLang);
+      if (!candidatePool.length && reason === 'downgrade') {
+        candidatePool = pool.filter(x => sourceMatchesLanguage(x.s, current?.languageCode || targetLang));
+      }
+      if (!candidatePool.length && reason === 'error') candidatePool = pool;
+      const ranked = reason === 'downgrade'
+        ? candidatePool.filter(x => currentRank > 0 && x.rank > 0 && x.rank < currentRank)
+            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
+        : [...candidatePool].sort((a, b) => Number(b.sameLang) - Number(a.sameLang) || b.rank - a.rank ||
+            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode)));
+      const fallbackRanked = reason === 'downgrade' && !ranked.length
+        ? candidatePool.filter(x => currentRank <= 0 || x.rank <= currentRank)
+            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
+        : ranked;
+      const candidate = fallbackRanked[0];
+      if (!candidate) {
+        if (reason === 'error') { setBusy(false); setErrorMessage(unavailableMessage()); }
+        return false;
       }
 
-      if (reason === 'error') {
-        setBusy(false);
-        setErrorMessage(unavailableMessage());
+      if (reason === 'error' && manualSourceSelectionPending.current) {
+        manualSourceSelectionPending.current = false;
+        const failedLabel = current ? (current.serverName + ' ' + current.quality).trim() : 'Selected source';
+        const fallbackLabel = (candidate.s.serverName + ' ' + candidate.s.quality).trim();
+        setSourceFallbackNotice(failedLabel + ' Failed, fell back to ' + fallbackLabel);
+        if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
+        sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
       }
-      return false;
+      lastAdaptiveSwitch.current = Date.now();
+      lowBufferSamples.current = 0;
+      healthyBufferSince.current = 0;
+      stallCount.current = 0;
+      const switched = await handoffToSource(candidate.i, current?.id);
+      if (switched && qualityModeRef.current === 'manual') { qualityModeRef.current = 'auto'; setQuality('Auto'); }
+      if (!switched && reason === 'error') {
+        // The failed deck may no longer be usable. Fall back to the legacy active-deck loader
+        // only after the verified standby attempt has failed.
+        sourceSwitchPosition.current = video.current?.currentTime || 0;
+        setBusy(true);
+        setActive(candidate.i);
+        return true;
+      }
+      return switched;
     },
-    [active, sources, unavailableMessage]
+    [active, sources, unavailableMessage, handoffToSource]
   );
+  transitionSourceRef.current = transitionSource;
 
   // Discover sources incrementally over the MSA WebSocket. The legacy HTTP
   // catalogue remains a fallback for deployments where WebSockets are unavailable.
@@ -729,33 +651,9 @@ export default function App() {
       }
 
       if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
-        // Keep the chosen source stable as more resolver events arrive. Before the
-        // first frame only, allow one meaningful promotion: non-English -> English,
-        // or outside the target tier -> English 1080p-1440p.
-        if (!playbackStartedRef.current && qualityModeRef.current === 'auto') {
-          const current = accumulatedSources.find(item => item.id === startupSelectedSourceId);
-          const ordered = orderSources(accumulatedSources);
-          const preferred = ordered[0];
-          const promoteLanguage = !!current && !!preferred &&
-            !sourceMatchesLanguage(current, 'en') && sourceMatchesLanguage(preferred, 'en');
-          const promoteMiddleGround = !!current && !!preferred &&
-            sourceMatchesLanguage(current, 'en') &&
-            sourceMatchesLanguage(preferred, 'en') &&
-            !(qualityRank(current.quality) >= 1080 && qualityRank(current.quality) <= 1440) &&
-            qualityRank(preferred.quality) >= 1080 && qualityRank(preferred.quality) <= 1440;
-          if (preferred && (promoteLanguage || promoteMiddleGround)) {
-            accumulatedSources = ordered;
-            startupSelectedSourceId = preferred.id;
-            activeLanguageRef.current = 'en';
-            setSources(ordered);
-            setActive(0);
-            setBusy(false);
-            setErrorMessage('');
-            return;
-          }
-        }
-        // Append without re-sorting the active index. This prevents every arriving
-        // resolver from restarting playback.
+        // Once a source has been selected, never replace it just because a later
+        // resolver returned a source with a better advertised language or quality.
+        // Later candidates remain available for a verified, non-disruptive handoff.
         if (addedSources.length) setSources(prev => [...prev, ...addedSources]);
         return;
       }
@@ -766,19 +664,19 @@ export default function App() {
         qualityRank(item.quality) <= 1440
       );
 
-      // Start immediately when the preferred English 1080p-1440p tier arrives.
+      // If the preferred English 1080p-1440p source is already available, use it.
+      // Otherwise keep the discovery grace short so the player does not sit idle
+      // waiting for the full resolver search to finish.
       if (hasEnglishMiddleGround) {
         lockStartupSelection();
         return;
       }
 
-      // Give the concurrent resolvers a very short opportunity to return the
-      // preferred English/middle-ground source. Never wait for the full search.
       if (startupSelectionTimer === null) {
         startupSelectionTimer = window.setTimeout(() => {
           startupSelectionTimer = null;
           lockStartupSelection();
-        }, 1200);
+        }, 350);
       }
     };
 
@@ -1007,6 +905,46 @@ export default function App() {
     const v = video.current;
     if (!v || !source) return;
 
+    // A verified standby deck has already loaded and started this exact source.
+    // Do not tear it down and reload it when React updates the selected source.
+    if (
+      handoffSourceUrlRef.current === source.url &&
+      dualDeckRef.current?.activeVideo === v
+    ) {
+      handoffSourceUrlRef.current = null;
+      const promotedHls = dualDeckRef.current.activeHls;
+      hls.current = promotedHls;
+      setBusy(false);
+      setStarted(true);
+      playbackStartedRef.current = true;
+      setPlaying(!v.paused);
+      setDuration(v.duration || 0);
+      setClock(v.currentTime || 0);
+      const rank = resolutionRankFromDimensions(v.videoWidth, v.videoHeight);
+      setPlaybackResolution(rank > 0 ? `${formatQualityLabel(rank)} · ${source.serverName}` : `${formatQualityLabel(source.quality)} · ${source.serverName}`);
+      manualHlsAudioTrack.current = null;
+      lowBufferSamples.current = 0;
+      stallCount.current = 0;
+      highestHlsLevel.current = promotedHls?.levels?.length
+        ? promotedHls.levels.reduce((best, level, index, levels) =>
+            (level.height || 0) > (levels[best]?.height || 0) ? index : best, 0)
+        : -1;
+      if (promotedHls?.audioTracks?.length) {
+        const optimal = selectOptimalHlsAudioTrack(promotedHls.audioTracks, audioCapsRef.current, activeLanguageRef.current);
+        if (optimal >= 0) promotedHls.audioTrack = optimal;
+        setHlsAudioTracks(normalizeHlsAudioTracks(promotedHls.audioTracks, promotedHls.audioTrack, audioCapsRef.current));
+      } else {
+        setHlsAudioTracks([]);
+      }
+      dspRef.current?.destroy();
+      dspRef.current = null;
+      setDspStatus(corsBlockedUrls.current.has(source.url) ? 'native-fallback' : 'pending');
+      window.setTimeout(() => ensureDspEngaged(), 0);
+      sourceTransitionPendingRef.current = false;
+      backgroundQualitySwitchRef.current = false;
+      return;
+    }
+
     const backgroundQualitySwitch = backgroundQualitySwitchRef.current;
     backgroundQualitySwitchRef.current = false;
     if (qualityModeRef.current === 'manual') {
@@ -1017,6 +955,8 @@ export default function App() {
 
     hls.current?.destroy();
     hls.current = null;
+    dualDeckRef.current?.setActiveHls(null, source);
+    let effectHls: Hls | null = null;
     manualHlsAudioTrack.current = null;
     highestHlsLevel.current = -1;
     lowBufferSamples.current = 0;
@@ -1256,6 +1196,8 @@ export default function App() {
         },
       });
       hls.current = h;
+      effectHls = h;
+      dualDeckRef.current?.setActiveHls(h, source);
 
       const isLevelSupported = (level: { videoCodec?: string; audioCodec?: string }) => {
         if (typeof MediaSource === 'undefined') return true;
@@ -1401,6 +1343,7 @@ export default function App() {
       v.onerror = tryFallbackOrFailover;
       v.load();
     } else {
+      dualDeckRef.current?.setActiveHls(null, source);
       if (!corsBlocked) {
         v.crossOrigin = 'anonymous';
       } else {
@@ -1416,8 +1359,10 @@ export default function App() {
       disposed = true;
       clearNoVideoTimer();
       clearStartupWatchdog();
-      hls.current?.destroy();
-      hls.current = null;
+      if (effectHls && hls.current === effectHls) {
+        effectHls.destroy();
+        hls.current = null;
+      }
       v.removeEventListener('seeked', ready);
       v.removeEventListener('canplay', ready);
       v.removeEventListener('canplaythrough', ready);
@@ -1430,19 +1375,91 @@ export default function App() {
     };
   }, [active, source?.url, videoKey, transitionSource, autoplay]);
 
-  // Once playback is stable, verify higher-quality sources off-screen. The current
-  // video remains untouched until a candidate has actually started playing.
+  // Race an alternate provider on the standby deck while the first selected
+  // source is starting. Whichever deck proves real playback first wins; the
+  // active deck is never interrupted while the candidate is being tested.
   useEffect(() => {
-    // Do not replace the active media source during playback. The current
-    // single-deck engine must detach/re-attach the visible video element for an
-    // external source change, which creates the repeated stop/start hiccups.
-    // Keep discovering and listing sources, but reserve cross-source selection
-    // for startup, explicit user selection, or fatal active-source failure.
-    if (!started || busy || !playing || playbackStartedRef.current || qualityModeRef.current !== 'auto' || !source) return;
+    const engine = dualDeckRef.current;
+    if (!engine || started || sources.length < 2 || upgradeProbeInFlight.current) return;
+    const initialSource = sources[active];
+    if (!initialSource) return;
+    let cancelled = false;
+    upgradeProbeInFlight.current = true;
+    const candidates = sources.map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+      .filter(candidate => candidate.index !== active && !failed.current.has(candidate.item.id))
+      .sort((a, b) => Number(sourceMatchesLanguage(b.item, 'en')) - Number(sourceMatchesLanguage(a.item, 'en')) ||
+        Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank);
+    (async () => {
+      try {
+        for (const candidate of candidates.slice(0, 3)) {
+          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) break;
+          const probe = await engine.prepareStandby(candidate.item, 0, 'en');
+          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) {
+            engine.clearStandby();
+            break;
+          }
+          if (!probe.playable) { engine.clearStandby(); continue; }
+          if (playbackStartedRef.current) { engine.clearStandby(); break; }
+          const previousVideo = video.current;
+            sourceTransitionPendingRef.current = true;
+          const promoted = await engine.commitStandby();
+          if (cancelled || started) {
+            // If playback began during the asynchronous play() handoff, retain
+            // whichever deck is now active and let the normal flow continue.
+          }
+          video.current = promoted;
+            hls.current = engine.activeHls;
+          previousVideo.pause();
+          handoffSourceUrlRef.current = candidate.item.url;
+          activeLanguageRef.current = 'en';
+          setActiveDeckId(engine.activeDeckId);
+          setActive(candidate.index);
+          setStarted(true);
+          playbackStartedRef.current = true;
+          setPlaying(true);
+          setBusy(false);
+          setDuration(promoted.duration || 0);
+          setClock(promoted.currentTime || 0);
+          lastTelemetryPosition.current = promoted.currentTime || 0;
+          promoted.onerror = () => { void transitionSource(candidate.item.id, 'error'); };
+          if (hls.current) hls.current.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) void transitionSource(candidate.item.id, 'error'); });
+          sourceTransitionPendingRef.current = false;
+          engine.clearStandby();
+          break;
+        }
+      } finally {
+        upgradeProbeInFlight.current = false;
+        if (playbackStartedRef.current) setQualityProbeTick(tick => tick + 1);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [started, active, sources]);
+
+  // Verify and prepare higher-quality sources on the persistent standby deck.
+  // The visible deck keeps playing until the standby deck proves playback at
+  // the current playhead and is promoted successfully.
+  useEffect(() => {
+    const engine = dualDeckRef.current;
+    if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source || !engine) return;
     if (upgradeProbeInFlight.current) return;
 
+    const liveDeck = video.current;
+    if (!liveDeck) return;
+    let activeBufferAhead = 0;
+    for (let i = 0; i < liveDeck.buffered.length; i += 1) {
+      if (liveDeck.currentTime >= liveDeck.buffered.start(i) - 0.25 && liveDeck.currentTime <= liveDeck.buffered.end(i)) {
+        activeBufferAhead = liveDeck.buffered.end(i) - liveDeck.currentTime;
+        break;
+      }
+    }
+    // Do not compete with a stream that is already running low on buffer.
+    if (activeBufferAhead < 8) {
+      const retryTimer = window.setTimeout(() => setQualityProbeTick(tick => tick + 1), 5000);
+      return () => window.clearTimeout(retryTimer);
+    }
+
     const currentRank = qualityRank(source.quality);
-    const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+    const targetLang = 'en';
     const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
       ? 'hls'
       : isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
@@ -1451,29 +1468,32 @@ export default function App() {
     ];
     const currentVideoCodec = String(currentLevel?.videoCodec || '').toLowerCase();
     const currentAudioCodec = String(currentLevel?.audioCodec || '').toLowerCase();
+
     const candidates = sources
       .map((item, index) => {
         const format = isHlsUrl(item.url, item.mimeType, item.sourceType)
           ? 'hls'
           : isMp4Url(item.url, item.mimeType, item.sourceType) ? 'mp4' : 'other';
-        const sameFormat = format === currentFormat;
         const declaredCodec = String(item.mimeType || '').toLowerCase();
         const sameCodec = !!currentVideoCodec &&
           declaredCodec.includes(currentVideoCodec) &&
           (!currentAudioCodec || declaredCodec.includes(currentAudioCodec));
-        return { item, index, rank: qualityRank(item.quality), format, sameFormat, sameCodec };
+        const rank = qualityRank(item.quality);
+        const middleGround = rank >= 1080 && rank <= 1440;
+        return { item, index, rank, format, sameFormat: format === currentFormat, sameCodec, middleGround };
       })
-      .filter(x =>
-        x.index !== active &&
-        x.rank > currentRank &&
-        sourceMatchesLanguage(x.item, targetLang) &&
-        !failed.current.has(x.item.id) &&
-        !downgraded.current.has(x.item.id) &&
-        !upgradeAttempted.current.has(x.item.id)
+      .filter(candidate =>
+        candidate.index !== active &&
+        candidate.rank > currentRank &&
+        sourceMatchesLanguage(candidate.item, targetLang) &&
+        !failed.current.has(candidate.item.id) &&
+        !downgraded.current.has(candidate.item.id) &&
+        !upgradeAttempted.current.has(candidate.item.id)
       )
       .sort((a, b) =>
-        Number(b.sameFormat) - Number(a.sameFormat) ||
         Number(b.sameCodec) - Number(a.sameCodec) ||
+        Number(b.sameFormat) - Number(a.sameFormat) ||
+        Number(b.middleGround) - Number(a.middleGround) ||
         a.rank - b.rank
       );
 
@@ -1483,57 +1503,74 @@ export default function App() {
 
     (async () => {
       try {
-        const verified: Array<{
-          candidate: (typeof candidates)[number];
-          result: SourceProbeResult;
-          codecMatch: boolean;
-        }> = [];
+        const liveVideo = video.current;
+        if (!liveVideo) return;
+        const livePosition = liveVideo.currentTime || 0;
+        let selected: (typeof candidates)[number] | null = null;
 
-        // Probe replacements away from the live video at the current playhead.
-        // A manifest or URL response alone is not evidence that the stream works.
-        for (const candidate of candidates.slice(0, 3)) {
+        for (const candidate of candidates.slice(0, 4)) {
           if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
           upgradeAttempted.current.add(candidate.item.id);
-          const livePosition = video.current?.currentTime || 0;
-          const result = await probeSourceInBackground(candidate.item, livePosition, 10000);
-          if (cancelled) break;
-          if (!result.playable) continue;
 
-          const codecMatch =
-            (!currentVideoCodec || result.videoCodec === currentVideoCodec) &&
-            (!currentAudioCodec || result.audioCodec === currentAudioCodec);
-          verified.push({ candidate, result, codecMatch });
+          // This is not an off-screen disposable probe: the same standby deck
+          // that is tested is retained for the eventual handoff.
+          const result = await engine.prepareStandby(candidate.item, livePosition, targetLang);
+          if (cancelled) {
+            engine.clearStandby();
+            break;
+          }
+          if (!result.playable) {
+            engine.clearStandby();
+            continue;
+          }
 
-          // Keep testing same-format alternatives if this playable candidate
-          // advertises a different codec from the currently playing stream.
-          if (candidate.sameFormat && codecMatch) break;
+          selected = candidate;
+          break;
         }
 
-        if (cancelled || !verified.length) return;
-        const selected = [...verified].sort((a, b) =>
-          Number(b.candidate.sameFormat) - Number(a.candidate.sameFormat) ||
-          Number(b.codecMatch) - Number(a.codecMatch) ||
-          a.candidate.rank - b.candidate.rank
-        )[0].candidate;
-
-        const liveVideo = video.current;
         if (
-          liveVideo &&
-          qualityModeRef.current === 'auto' &&
-          sources[active]?.id === source.id &&
-          playing
+          cancelled ||
+          !selected ||
+          video.current !== liveVideo ||
+          qualityModeRef.current !== 'auto' ||
+          sources[active]?.id !== source.id ||
+          !playing
         ) {
-          // Keep the current audio language; automatic quality upgrades never
-          // silently change the language selected for the active playback.
-          sourceSwitchPosition.current = liveVideo.currentTime || 0;
-          lastAdaptiveSwitch.current = Date.now();
-          // The old source remains active until the replacement has passed its
-          // off-screen playback test. Do not show the full-screen startup overlay.
-          sourceTransitionPendingRef.current = true;
-          backgroundQualitySwitchRef.current = true;
-          setBusy(false);
-          setActive(selected.index);
+          if (!selected) engine.clearStandby();
+          return;
         }
+
+        const oldVideo = liveVideo;
+        sourceTransitionPendingRef.current = true;
+        const promotedVideo = await engine.commitStandby();
+
+        // Transfer ownership before pausing the old element so its pause event
+        // cannot be mistaken for a user pause by the active-deck event handlers.
+        video.current = promotedVideo;
+        hls.current = engine.activeHls;
+        oldVideo.onerror = null;
+        oldVideo.pause();
+        promotedVideo.onerror = () => transitionSource(selected!.item.id, 'error');
+        if (hls.current) {
+          hls.current.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) transitionSource(selected!.item.id, 'error');
+          });
+        }
+        handoffSourceUrlRef.current = selected.item.url;
+        sourceSwitchPosition.current = null;
+        lastAdaptiveSwitch.current = Date.now();
+        activeLanguageRef.current = targetLang;
+        setActiveDeckId(engine.activeDeckId);
+        setActive(selected.index);
+        setBusy(false);
+        setStarted(true);
+        setPlaying(true);
+        setDuration(promotedVideo.duration || 0);
+        setClock(promotedVideo.currentTime || 0);
+        lastTelemetryPosition.current = promotedVideo.currentTime || 0;
+      } catch {
+        engine.clearStandby();
+        sourceTransitionPendingRef.current = false;
       } finally {
         upgradeProbeInFlight.current = false;
       }
@@ -1542,7 +1579,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [started, busy, playing, active, source, sources]);
+  }, [started, busy, playing, active, source, sources, qualityProbeTick]);
+
+
 
   // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
   useEffect(() => {
@@ -1569,16 +1608,19 @@ export default function App() {
           lowBufferSamples.current = 0;
           const engine = hls.current;
           if (engine && engine.levels.length > 1) {
-            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            const current = engine.currentLevel >= 0
+              ? engine.currentLevel
+              : engine.loadLevel >= 0 ? engine.loadLevel : engine.nextAutoLevel;
             if (current > 0) {
               engine.currentLevel = current - 1;
               lastAdaptiveSwitch.current = now;
               return;
             }
           }
-          // Never switch to another provider URL just because the buffer
-          // dipped briefly. HLS can step down internally above; an external
-          // source handoff here would interrupt the active video element.
+          // If the active HLS ladder is already at its lowest level (or this
+          // is a direct stream), attempt a verified cross-provider downgrade.
+          // The visible deck stays alive while the standby deck is tested.
+          void transitionSource(source.id, 'downgrade');
         }
         return;
       }
@@ -1678,7 +1720,7 @@ export default function App() {
       stop = true;
       if (obj) URL.revokeObjectURL(obj);
     };
-  }, [subs, subIndex]);
+  }, [subs, subIndex, activeDeckId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setSlowMessage(true), 8000);
@@ -2164,16 +2206,14 @@ export default function App() {
       downgraded.current.clear();
       setQuality('Auto');
 
-      const targetLang = activeLanguageRef.current || source?.languageCode || 'en';
+      const targetLang = 'en';
       const highestForLang = sources
         .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
         .filter(x => sourceMatchesLanguage(x.s, targetLang) && !failed.current.has(x.s.id))
-        .sort((a, b) => b.rank - a.rank)[0]?.i;
+        .sort((a, b) => Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank)[0]?.i;
 
       if (highestForLang !== undefined && highestForLang !== active) {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        setBusy(true);
-        setActive(highestForLang);
+        void handoffToSource(highestForLang, source?.id);
       } else if (hls.current && highestHlsLevel.current >= 0) {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
@@ -2214,9 +2254,15 @@ export default function App() {
       activeLanguageRef.current = targetSource.languageCode || activeLanguageRef.current;
 
       if (index !== active) {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        setBusy(true);
-        setActive(index);
+        manualSourceSelectionPending.current = true;
+        void handoffToSource(index, source?.id).then(switched => {
+          if (!switched) {
+            manualSourceSelectionPending.current = false;
+            setSourceFallbackNotice('That source could not be verified. Your current stream has been kept.');
+            if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
+            sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
+          }
+        });
       } else if (hls.current && highestHlsLevel.current >= 0) {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
@@ -2227,6 +2273,120 @@ export default function App() {
         setVideoKey(k => k + 1);
       }
     }
+  };
+
+  const videoEvents: VideoHTMLAttributes<HTMLVideoElement> = {
+    onTimeUpdate: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setClock(v.currentTime || 0);
+      if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
+        lastTelemetryPosition.current = v.currentTime;
+        void telemetryRef.current.send('timeupdate', {
+          position: v.currentTime, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      if (type === 'tv' && nextEpisode && !nextStarted.current && !nextPromptShown.current &&
+          v.duration > 0 && v.duration - v.currentTime <= 45) {
+        nextPromptShown.current = true;
+        setNextVisible(true);
+        setNextSeconds(15);
+      }
+    },
+    onDurationChange: event => {
+      if (event.currentTarget === video.current) setDuration(event.currentTarget.duration || 0);
+    },
+    onResize: event => {
+      if (event.currentTarget !== video.current) return;
+      const rank = resolutionRankFromDimensions(event.currentTarget.videoWidth, event.currentTarget.videoHeight);
+      if (rank > 0 && source) setPlaybackResolution(`${formatQualityLabel(rank)} · ${source.serverName}`);
+    },
+    onPlay: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setPlaying(true);
+      lastTelemetryPosition.current = v.currentTime || 0;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('play', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('play');
+    },
+    onPlaying: event => {
+      if (event.currentTarget !== video.current) return;
+      stallCount.current = 0;
+      setBusy(false);
+      setStarted(true);
+      playbackStartedRef.current = true;
+      sourceTransitionPendingRef.current = false;
+      setPlaying(true);
+    },
+    onWaiting: event => {
+      if (event.currentTarget !== video.current) return;
+      if (sourceTransitionPendingRef.current) return;
+      if (started && !busy && qualityModeRef.current === 'auto') {
+        stallCount.current += 1;
+        if (stallCount.current >= 2) {
+          stallCount.current = 0;
+          const engine = hls.current;
+          if (engine && engine.levels.length > 1) {
+            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            if (current > 0) {
+              engine.currentLevel = current - 1;
+              lastAdaptiveSwitch.current = Date.now();
+            }
+          }
+        }
+      }
+    },
+    onPause: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setPlaying(false);
+      setControlsVisible(true);
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('pause', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('pause');
+    },
+    onSeeked: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      lastTelemetryPosition.current = v.currentTime;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('seeked', {
+          position: v.currentTime, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('seeked');
+    },
+    onEnded: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('ended', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('ended');
+      if (type === 'tv' && nextEpisode && !nextStarted.current) advanceEpisode();
+    },
+    onClick: event => {
+      if (event.currentTarget === video.current) togglePlay();
+    },
   };
 
   const activeHlsTrack = hlsAudioTracks.find(t => t.active);
@@ -2251,124 +2411,32 @@ export default function App() {
       }}
     >
       <video
-        key={videoKey}
-        ref={video}
-        className="video"
+        key={`deck-a-${videoKey}`}
+        ref={node => {
+          const previous = videoDeckA.current;
+          videoDeckA.current = node;
+          if (node && activeDeckId === 0) video.current = node;
+          else if (!node && activeDeckId === 0 && video.current === previous) video.current = null;
+        }}
+        className={`video ${activeDeckId === 0 ? 'video-active' : 'video-standby'}`}
         playsInline
         autoPlay
         preload="auto"
-        onTimeUpdate={() => {
-          const v = video.current;
-          if (!v) return;
-          setClock(v.currentTime || 0);
-          if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
-            lastTelemetryPosition.current = v.currentTime;
-            void telemetryRef.current.send('timeupdate', {
-              position: v.currentTime,
-              duration: v.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          if (
-            type === 'tv' &&
-            nextEpisode &&
-            !nextStarted.current &&
-            !nextPromptShown.current &&
-            v.duration > 0 &&
-            v.duration - v.currentTime <= 45
-          ) {
-            nextPromptShown.current = true;
-            setNextVisible(true);
-            setNextSeconds(15);
-          }
+        {...videoEvents}
+      />
+      <video
+        key={`deck-b-${videoKey}`}
+        ref={node => {
+          const previous = videoDeckB.current;
+          videoDeckB.current = node;
+          if (node && activeDeckId === 1) video.current = node;
+          else if (!node && activeDeckId === 1 && video.current === previous) video.current = null;
         }}
-        onDurationChange={() => setDuration(video.current?.duration || 0)}
-        onPlay={() => {
-          setPlaying(true);
-          lastTelemetryPosition.current = video.current?.currentTime || 0;
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('play', {
-              position: video.current?.currentTime || 0,
-              duration: video.current?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('play');
-        }}
-        onPlaying={() => {
-          stallCount.current = 0;
-          setBusy(false);
-          setStarted(true);
-          playbackStartedRef.current = true;
-          sourceTransitionPendingRef.current = false;
-          setPlaying(true);
-        }}
-        onWaiting={() => {
-          // Source replacement temporarily emits waiting while the new stream
-          // seeks to the saved playhead. Do not interpret that handoff as a stall.
-          if (sourceTransitionPendingRef.current) return;
-          if (started && !busy && qualityModeRef.current === 'auto') {
-            stallCount.current += 1;
-            if (stallCount.current >= 2) {
-              stallCount.current = 0;
-              const engine = hls.current;
-              if (engine && engine.levels.length > 1) {
-                const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
-                if (current > 0) {
-                  engine.currentLevel = current - 1;
-                  lastAdaptiveSwitch.current = Date.now();
-                  return;
-                }
-              }
-              // Do not hand off to a different provider source for a transient
-              // waiting event. Fatal media errors still use the existing failover path.
-            }
-          }
-        }}
-        onPause={() => {
-          setPlaying(false);
-          setControlsVisible(true);
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('pause', {
-              position: video.current?.currentTime || 0,
-              duration: video.current?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('pause');
-        }}
-        onSeeked={() => {
-          const v = video.current;
-          if (v) {
-            lastTelemetryPosition.current = v.currentTime;
-            if (telemetryRef.current) {
-              void telemetryRef.current.send('seeked', {
-                position: v.currentTime,
-                duration: v.duration || 0,
-                season: type === 'tv' ? currentSeason : null,
-                episode: type === 'tv' ? currentEpisode : null,
-              });
-            }
-          }
-          postPlayerEvent('seeked');
-        }}
-        onEnded={() => {
-          const v = video.current;
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('ended', {
-              position: v?.currentTime || 0,
-              duration: v?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('ended');
-          if (type === 'tv' && nextEpisode && !nextStarted.current) advanceEpisode();
-        }}
-        onClick={togglePlay}
+        className={`video ${activeDeckId === 1 ? 'video-active' : 'video-standby'}`}
+        playsInline
+        autoPlay
+        preload="auto"
+        {...videoEvents}
       />
 
       <div className={started && playing && !controlsVisible && !nextVisible ? 'shade shade-clear' : 'shade'} />
