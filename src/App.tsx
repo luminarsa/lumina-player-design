@@ -666,6 +666,7 @@ export default function App() {
     let startupSelectionLocked = false;
     let startupSelectedSourceId: string | null = null;
     let startupSelectionTimer: number | null = null;
+    let startupFallbackTimer: number | null = null;
 
     const startupTier = (value: unknown) => {
       const rank = qualityRank(value);
@@ -691,6 +692,10 @@ export default function App() {
       if (startupSelectionTimer !== null) {
         window.clearTimeout(startupSelectionTimer);
         startupSelectionTimer = null;
+      }
+      if (startupFallbackTimer !== null) {
+        window.clearTimeout(startupFallbackTimer);
+        startupFallbackTimer = null;
       }
 
       const ordered = orderSources(accumulatedSources);
@@ -816,10 +821,27 @@ export default function App() {
           );
           if (controller.signal.aborted || stopped) return;
           const normalized = normalizePayload(raw, api);
-          if (!normalized.streams.length) {
+          if (!normalized.streams.length && !accumulatedSources.length) {
             setBusy(false);
             setErrorMessage(unavailableMessage());
             return;
+          }
+
+          // Merge the HTTP fallback into any WebSocket results that arrived while
+          // the request was in flight. Never replace a source already selected or playing.
+          publishSources(normalized.streams);
+          publishSubtitles(normalized.subtitles);
+          failed.current.clear();
+          failedUrls.current.clear();
+          downgraded.current.clear();
+          hasDowngraded.current = false;
+          upgradeAttempted.current.clear();
+          upgradeProbeInFlight.current = false;
+          manualSourceSelectionPending.current = false;
+          qualityModeRef.current = 'auto';
+          setBusy(false);
+          setErrorMessage('');
+
           }
 
           const ordered = orderSources(normalized.streams);
@@ -908,9 +930,19 @@ export default function App() {
       void loadHttpFallback();
     }
 
+    // If the WebSocket is connected but has not produced a playable resolver
+    // result promptly, race the legacy catalogue endpoint instead of waiting
+    // for the entire provider fan-out to finish.
+    startupFallbackTimer = window.setTimeout(() => {
+      if (!startupSelectionLocked && !accumulatedSources.length) {
+        void loadHttpFallback();
+      }
+    }, 3000);
+
     return () => {
       stopped = true;
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
+      if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
