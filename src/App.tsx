@@ -611,7 +611,7 @@ export default function App() {
             return 3;
           };
           const ordered = [...d.streams].sort((a, b) =>
-            Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+            Number(sourceMatchesLanguage(b, 'en')) - Number(sourceMatchesLanguage(a, 'en')) ||
             startupTier(a.quality) - startupTier(b.quality) ||
             (startupTier(a.quality) === 0
               ? qualityRank(b.quality) - qualityRank(a.quality)
