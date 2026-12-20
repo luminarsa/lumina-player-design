@@ -411,6 +411,15 @@ export default function App() {
       const wasPlaying = !liveVideo.paused || playing;
       sourceHandoffInFlight.current = true;
       try {
+        // Startup and automatic-upgrade probes share the same standby deck.
+        // Let an in-flight probe observe cancellation and release that deck
+        // before manual selection or recovery starts its own verification.
+        let waitCount = 0;
+        while (upgradeProbeInFlight.current && waitCount < 150) {
+          await new Promise<void>(resolve => window.setTimeout(resolve, 100));
+          waitCount += 1;
+        }
+        if (upgradeProbeInFlight.current) return false;
         sourceTransitionPendingRef.current = true;
         const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
         if (!probe.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
