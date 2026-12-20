@@ -2200,16 +2200,14 @@ export default function App() {
       downgraded.current.clear();
       setQuality('Auto');
 
-      const targetLang = activeLanguageRef.current || source?.languageCode || 'en';
+      const targetLang = 'en';
       const highestForLang = sources
         .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
         .filter(x => sourceMatchesLanguage(x.s, targetLang) && !failed.current.has(x.s.id))
         .sort((a, b) => b.rank - a.rank)[0]?.i;
 
       if (highestForLang !== undefined && highestForLang !== active) {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        setBusy(true);
-        setActive(highestForLang);
+        void handoffToSource(highestForLang, source?.id);
       } else if (hls.current && highestHlsLevel.current >= 0) {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
