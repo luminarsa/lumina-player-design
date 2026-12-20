@@ -199,6 +199,7 @@ export default function App() {
   const upgradeProbeInFlight = useRef(false);
   const backgroundQualitySwitchRef = useRef(false);
   const sourceTransitionPendingRef = useRef(false);
+  const transitionSourceRef = useRef<(failedId: string, reason: 'downgrade' | 'error') => void>(() => {});
   const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
@@ -411,7 +412,7 @@ export default function App() {
       try {
         sourceTransitionPendingRef.current = true;
         const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
-        if (!probe.playable || video.current !== liveVideo || sources[active]?.id !== expectedSourceId && expectedSourceId) {
+        if (!probe.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
           engine.clearStandby();
           sourceTransitionPendingRef.current = false;
           return false;
@@ -424,10 +425,10 @@ export default function App() {
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
-        promotedVideo.onerror = () => { void transitionSource(target.id, 'error'); };
+        promotedVideo.onerror = () => { void transitionSourceRef.current(target.id, 'error'); };
         if (hls.current) {
           hls.current.on(Hls.Events.ERROR, (_event, data) => {
-            if (data.fatal) void transitionSource(target.id, 'error');
+            if (data.fatal) void transitionSourceRef.current(target.id, 'error');
           });
         }
         handoffSourceUrlRef.current = target.url;
@@ -531,6 +532,8 @@ export default function App() {
     },
     [active, sources, unavailableMessage, handoffToSource]
   );
+  transitionSourceRef.current = transitionSource;
+
   // Discover sources incrementally over the MSA WebSocket. The legacy HTTP
   // catalogue remains a fallback for deployments where WebSockets are unavailable.
   useEffect(() => {
@@ -1365,7 +1368,7 @@ export default function App() {
   // active deck is never interrupted while the candidate is being tested.
   useEffect(() => {
     const engine = dualDeckRef.current;
-    if (!engine || started || busy || sources.length < 2 || upgradeProbeInFlight.current) return;
+    if (!engine || started || sources.length < 2 || upgradeProbeInFlight.current) return;
     const initialSource = sources[active];
     if (!initialSource) return;
     let cancelled = false;
@@ -1416,7 +1419,7 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; };
-  }, [started, busy, active, sources]);
+  }, [started, active, sources]);
 
   // Verify and prepare higher-quality sources on the persistent standby deck.
   // The visible deck keeps playing until the standby deck proves playback at
