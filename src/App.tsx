@@ -630,11 +630,13 @@ export default function App() {
     const publishSources = (incoming: StreamSource[]) => {
       if (!incoming.length || stopped) return;
       const known = new Set(accumulatedSources.map(item => item.url + '|' + item.languageCode));
+      const addedSources: StreamSource[] = [];
       for (const item of incoming) {
         const key = item.url + '|' + item.languageCode;
         if (!known.has(key)) {
           known.add(key);
           accumulatedSources.push(item);
+          addedSources.push(item);
         }
       }
 
@@ -666,7 +668,7 @@ export default function App() {
         }
         // Append without re-sorting the active index. This prevents every arriving
         // resolver from restarting playback.
-        setSources([...accumulatedSources]);
+        if (addedSources.length) setSources(prev => [...prev, ...addedSources]);
         return;
       }
 
