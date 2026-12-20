@@ -1480,6 +1480,18 @@ export default function App() {
     if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source || !engine) return;
     if (upgradeProbeInFlight.current) return;
 
+    const liveDeck = video.current;
+    if (!liveDeck) return;
+    let activeBufferAhead = 0;
+    for (let i = 0; i < liveDeck.buffered.length; i += 1) {
+      if (liveDeck.currentTime >= liveDeck.buffered.start(i) - 0.25 && liveDeck.currentTime <= liveDeck.buffered.end(i)) {
+        activeBufferAhead = liveDeck.buffered.end(i) - liveDeck.currentTime;
+        break;
+      }
+    }
+    // Do not compete with a stream that is already running low on buffer.
+    if (activeBufferAhead < 8) return;
+
     const currentRank = qualityRank(source.quality);
     const targetLang = activeLanguageRef.current || source.languageCode || 'en';
     const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
@@ -1536,7 +1548,7 @@ export default function App() {
 
           // This is not an off-screen disposable probe: the same standby deck
           // that is tested is retained for the eventual handoff.
-          const result = await engine.prepareStandby(candidate.item, livePosition);
+          const result = await engine.prepareStandby(candidate.item, livePosition, targetLang);
           if (cancelled) {
             engine.clearStandby();
             break;
