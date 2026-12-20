@@ -1033,7 +1033,27 @@ export default function App() {
     let restoredPosition = false;
     let qualityVerified = false;
     let disposed = false;
+    let failoverStarted = false;
     let noVideoTimer: number | null = null;
+    let startupTimeout: number | null = null;
+
+    const clearStartupWatchdog = () => {
+      if (startupTimeout !== null) {
+        window.clearTimeout(startupTimeout);
+        startupTimeout = null;
+      }
+    };
+
+    // A slow but progressing source must not be abandoned. Only recover when
+    // startup has made no observable progress for 20 seconds.
+    const resetStartupWatchdog = () => {
+      if (disposed || hasStarted || failoverStarted) return;
+      clearStartupWatchdog();
+      startupTimeout = window.setTimeout(() => {
+        startupTimeout = null;
+        if (!disposed && !hasStarted && !failoverStarted) tryFallbackOrFailover();
+      }, 20000);
+    };
 
     const clearNoVideoTimer = () => {
       if (noVideoTimer !== null) {
@@ -1043,8 +1063,9 @@ export default function App() {
     };
 
     const tryFallbackOrFailover = () => {
-      if (disposed) return;
+      if (disposed || failoverStarted) return;
       clearNoVideoTimer();
+      clearStartupWatchdog();
 
       // CORS Safe-Guard: if crossOrigin="anonymous" caused a direct stream error,
       // fall back cleanly to un-CORS native pass-through playback so audio never mutes or breaks.
@@ -1058,12 +1079,16 @@ export default function App() {
           setVideoKey(k => k + 1);
           return;
         }
+        // Permit one later genuine failure from this native CORS retry.
+        failoverStarted = false;
         v.removeAttribute('crossorigin');
+        resetStartupWatchdog();
         v.src = source.url;
         v.load();
         return;
       }
 
+      failoverStarted = true;
       failedUrls.current.add(source.url);
       sourceSwitchPosition.current = v.currentTime || 0;
       const nextCandidate = [source.fallbackUrl || '', ...(source.candidateUrls || [])].find(
@@ -1155,41 +1180,37 @@ export default function App() {
       // Do not wait for a multi-second buffer target before beginning playback.
       hasStarted = true;
       if (hls.current) hls.current.autoLevelCapping = -1;
-      window.clearTimeout(slowStartupTimer);
-      window.clearTimeout(startupTimeout);
+      clearStartupWatchdog();
       setDuration(v.duration || 0);
       updateResolution();
       void autoplay();
     };
 
-    const slowStartupTimer = window.setTimeout(() => {
-      if (disposed || hasStarted || qualityModeRef.current !== 'auto') return;
-      const targetLang = activeLanguageRef.current || source.languageCode || 'en';
-      const hasAlternative = sources.some(
-        (s, i) =>
-          i !== active &&
-          !failed.current.has(s.id) &&
-          !downgraded.current.has(s.id) &&
-          sourceMatchesLanguage(s, targetLang)
-      );
-      if (hasAlternative) {
-        sourceSwitchPosition.current = v.currentTime || 0;
-        transitionSource(source.id, 'error');
-      }
-    }, 4000);
+    resetStartupWatchdog();
 
-    const startupTimeout = window.setTimeout(() => {
-      if (!disposed && !hasStarted) tryFallbackOrFailover();
-    }, 9000);
-
-    v.addEventListener('loadedmetadata', updateResolution);
-    v.addEventListener('loadeddata', updateResolution);
+    v.addEventListener('loadedmetadata', () => {
+      resetStartupWatchdog();
+      updateResolution();
+    });
+    v.addEventListener('loadeddata', () => {
+      resetStartupWatchdog();
+      updateResolution();
+    });
     v.addEventListener('resize', updateResolution);
     v.addEventListener('playing', updateResolution);
     v.addEventListener('seeked', ready);
-    v.addEventListener('canplay', ready);
-    v.addEventListener('canplaythrough', ready);
-    v.addEventListener('progress', ready);
+    v.addEventListener('canplay', () => {
+      resetStartupWatchdog();
+      ready();
+    });
+    v.addEventListener('canplaythrough', () => {
+      resetStartupWatchdog();
+      ready();
+    });
+    v.addEventListener('progress', () => {
+      resetStartupWatchdog();
+      ready();
+    });
 
     const syncHlsAudioTracks = (h: Hls, autoSelectOptimal: boolean) => {
       const tracks = h.audioTracks || [];
@@ -1252,6 +1273,7 @@ export default function App() {
         resolutionRankFromDimensions(level.width || 0, level.height || 0);
 
       h.on(Hls.Events.MANIFEST_PARSED, () => {
+        resetStartupWatchdog();
         const levels = h.levels || [];
         if (levels.length) {
           const candidates = levels.map((level, index) => ({
@@ -1326,7 +1348,10 @@ export default function App() {
         updateResolution();
       });
       h.on(Hls.Events.FRAG_CHANGED, updateResolution);
-      h.on(Hls.Events.FRAG_BUFFERED, ready);
+      h.on(Hls.Events.FRAG_BUFFERED, () => {
+        resetStartupWatchdog();
+        ready();
+      });
       h.on(Hls.Events.ERROR, (_, d) => {
         if (disposed) return;
         if (d.fatal) {
@@ -1390,8 +1415,7 @@ export default function App() {
     return () => {
       disposed = true;
       clearNoVideoTimer();
-      window.clearTimeout(slowStartupTimer);
-      window.clearTimeout(startupTimeout);
+      clearStartupWatchdog();
       hls.current?.destroy();
       hls.current = null;
       v.removeEventListener('seeked', ready);
