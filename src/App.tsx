@@ -1409,7 +1409,12 @@ export default function App() {
   // Once playback is stable, verify higher-quality sources off-screen. The current
   // video remains untouched until a candidate has actually started playing.
   useEffect(() => {
-    if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source) return;
+    // Do not replace the active media source during playback. The current
+    // single-deck engine must detach/re-attach the visible video element for an
+    // external source change, which creates the repeated stop/start hiccups.
+    // Keep discovering and listing sources, but reserve cross-source selection
+    // for startup, explicit user selection, or fatal active-source failure.
+    if (!started || busy || !playing || playbackStartedRef.current || qualityModeRef.current !== 'auto' || !source) return;
     if (upgradeProbeInFlight.current) return;
 
     const currentRank = qualityRank(source.quality);
@@ -1547,7 +1552,9 @@ export default function App() {
               return;
             }
           }
-          transitionSource(source.id, 'downgrade');
+          // Never switch to another provider URL just because the buffer
+          // dipped briefly. HLS can step down internally above; an external
+          // source handoff here would interrupt the active video element.
         }
         return;
       }
@@ -1568,29 +1575,11 @@ export default function App() {
             return;
           }
 
-          const currentRank = qualityRank(source.quality);
-          const targetLang = activeLanguageRef.current || source.languageCode || 'en';
-          const upgrades = sources
-            .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
-            .filter(
-              x =>
-                x.i !== active &&
-                !failed.current.has(x.s.id) &&
-                !downgraded.current.has(x.s.id) &&
-                sourceMatchesLanguage(x.s, targetLang) &&
-                x.rank > currentRank
-            )
-            .sort((a, b) => a.rank - b.rank);
-
-          if (upgrades.length) {
-            sourceSwitchPosition.current = v.currentTime;
-            lastAdaptiveSwitch.current = now;
-            healthyBufferSince.current = 0;
-            setBusy(true);
-            setActive(upgrades[0].i);
-          } else {
-            healthyBufferSince.current = 0;
-          }
+          // External source upgrades are intentionally not automatic while
+          // playback is active. A verified replacement still requires a media
+          // element handoff in this player and is not gapless on the single deck.
+          // Preserve the working stream; HLS quality changes remain in-engine.
+          healthyBufferSince.current = 0;
         }
       } else {
         healthyBufferSince.current = 0;
@@ -2309,7 +2298,8 @@ export default function App() {
                   return;
                 }
               }
-              if (source) transitionSource(source.id, 'downgrade');
+              // Do not hand off to a different provider source for a transient
+              // waiting event. Fatal media errors still use the existing failover path.
             }
           }
         }}
