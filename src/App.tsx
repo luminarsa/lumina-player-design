@@ -356,6 +356,7 @@ export default function App() {
   const manualSourceSelectionPending = useRef(false);
   const upgradeProbeInFlight = useRef(false);
   const backgroundQualitySwitchRef = useRef(false);
+  const sourceTransitionPendingRef = useRef(false);
   const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
@@ -646,6 +647,7 @@ export default function App() {
     setErrorMessage('');
     setStarted(false);
     playbackStartedRef.current = false;
+    sourceTransitionPendingRef.current = false;
     setSources([]);
     setSubs([]);
     setHlsAudioTracks([]);
@@ -1503,6 +1505,7 @@ export default function App() {
           lastAdaptiveSwitch.current = Date.now();
           // The old source remains active until the replacement has passed its
           // off-screen playback test. Do not show the full-screen startup overlay.
+          sourceTransitionPendingRef.current = true;
           backgroundQualitySwitchRef.current = true;
           setBusy(false);
           setActive(selected.index);
@@ -2291,9 +2294,13 @@ export default function App() {
           setBusy(false);
           setStarted(true);
           playbackStartedRef.current = true;
+          sourceTransitionPendingRef.current = false;
           setPlaying(true);
         }}
         onWaiting={() => {
+          // Source replacement temporarily emits waiting while the new stream
+          // seeks to the saved playhead. Do not interpret that handoff as a stall.
+          if (sourceTransitionPendingRef.current) return;
           if (started && !busy && qualityModeRef.current === 'auto') {
             stallCount.current += 1;
             if (stallCount.current >= 2) {
