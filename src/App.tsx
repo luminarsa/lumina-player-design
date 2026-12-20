@@ -178,6 +178,7 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [slowMessage, setSlowMessage] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [sourceFallbackNotice, setSourceFallbackNotice] = useState('');
   const [meta, setMeta] = useState<Meta>({
     title: requestedTitle,
     overview: '',
@@ -191,6 +192,7 @@ export default function App() {
   const watchlistInFlight = useRef(false);
   const telemetryRef = useRef<LuminaTelemetry | null>(null);
   const lastTelemetryPosition = useRef(0);
+  const sourceNoticeTimer = useRef<number | null>(null);
 
   const [watchlistConfig, setWatchlistConfig] = useState<{
     url: string;
@@ -229,11 +231,15 @@ export default function App() {
     };
   }, []);
 
-  // Clean up DSP AudioContext on unmount
+  // Clean up DSP AudioContext and transient source-fallback notice on unmount
   useEffect(() => {
     return () => {
       dspRef.current?.destroy();
       dspRef.current = null;
+      if (sourceNoticeTimer.current !== null) {
+        window.clearTimeout(sourceNoticeTimer.current);
+        sourceNoticeTimer.current = null;
+      }
     };
   }, []);
 
@@ -368,6 +374,24 @@ export default function App() {
       }
 
       if (next !== undefined) {
+        if (reason === 'error') {
+          const failedSource = current;
+          const fallbackSource = sources[next];
+          const failedLabel = failedSource
+            ? `${failedSource.serverName} ${failedSource.quality}`.trim()
+            : 'Selected source';
+          const fallbackLabel = fallbackSource
+            ? `${fallbackSource.serverName} ${fallbackSource.quality}`.trim()
+            : 'another source';
+          setSourceFallbackNotice(`${failedLabel} Failed, fell back to ${fallbackLabel}`);
+          if (sourceNoticeTimer.current !== null) {
+            window.clearTimeout(sourceNoticeTimer.current);
+          }
+          sourceNoticeTimer.current = window.setTimeout(() => {
+            setSourceFallbackNotice('');
+            sourceNoticeTimer.current = null;
+          }, 7000);
+        }
         sourceSwitchPosition.current = video.current?.currentTime || 0;
         lastAdaptiveSwitch.current = Date.now();
         lowBufferSamples.current = 0;
@@ -473,11 +497,15 @@ export default function App() {
           downgraded.current.clear();
           hasDowngraded.current = false;
           qualityModeRef.current = 'auto';
-          const initialLang = ordered[0].languageCode || 'en';
+          // Start with the best English-capable source whenever one exists.
+          // Only use another language when the catalogue has no English source.
+          const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
+          const initialIndex = englishIndex >= 0 ? englishIndex : 0;
+          const initialLang = englishIndex >= 0 ? 'en' : (ordered[initialIndex].languageCode || 'en');
           activeLanguageRef.current = initialLang;
 
           setSources(ordered);
-          setActive(0);
+          setActive(initialIndex);
           setQuality('Auto');
           setSubs(d.subtitles);
           const enSub = findBestSubtitleIndex(d.subtitles, 'en');
@@ -1893,6 +1921,12 @@ export default function App() {
           </div>
           <div className="media-title">{title}</div>
         </header>
+      )}
+
+      {sourceFallbackNotice && (
+        <div className="source-fallback-notice" role="status" aria-live="polite">
+          {sourceFallbackNotice}
+        </div>
       )}
 
       {busy && (
