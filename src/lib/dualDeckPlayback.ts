@@ -118,6 +118,7 @@ export class DualDeckPlaybackEngine {
     deck.hls?.destroy();
     deck.hls = null;
     deck.video.pause();
+    deck.video.onerror = null;
     deck.video.removeAttribute('src');
     deck.video.load();
     deck.source = null;
@@ -385,9 +386,9 @@ export class DualDeckPlaybackEngine {
       throw new Error(error instanceof Error ? error.message : 'Standby deck could not start');
     }
 
+    previousVideo.muted = true;
     nextVideo.muted = wasMuted;
     nextVideo.playbackRate = desiredRate;
-    previousVideo.muted = true;
     this.activeId = nextId;
     return nextVideo;
   }
