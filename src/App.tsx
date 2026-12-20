@@ -177,6 +177,7 @@ function probeSourceInBackground(
       probe.removeEventListener('playing', onPlaying);
       probe.removeEventListener('error', onError);
       probe.removeEventListener('seeked', onSeeked);
+      probe.removeEventListener('canplay', onCanPlay);
       probe.removeEventListener('loadedmetadata', onMetadata);
       engine?.destroy();
       engine = null;
@@ -201,6 +202,9 @@ function probeSourceInBackground(
     const onSeeked = () => {
       targetSeeked = true;
       if (probe.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) void probe.play().catch(() => finish(false));
+    };
+    const onCanPlay = () => {
+      if (targetSeeked) void probe.play().catch(() => finish(false));
     };
     const onMetadata = () => {
       if (!Number.isFinite(probe.duration) || probe.duration <= 0) return;
@@ -239,6 +243,7 @@ function probeSourceInBackground(
     probe.addEventListener('playing', onPlaying);
     probe.addEventListener('error', onError);
     probe.addEventListener('seeked', onSeeked);
+    probe.addEventListener('canplay', onCanPlay);
     probe.addEventListener('loadedmetadata', onMetadata);
 
     if (format === 'hls' && Hls.isSupported()) {
@@ -831,15 +836,6 @@ export default function App() {
           // fallback request. Never replace a source already selected or playing.
           publishSources(normalized.streams);
           publishSubtitles(normalized.subtitles);
-          failed.current.clear();
-          failedUrls.current.clear();
-          downgraded.current.clear();
-          hasDowngraded.current = false;
-          upgradeAttempted.current.clear();
-          upgradeProbeInFlight.current = false;
-          manualSourceSelectionPending.current = false;
-          qualityModeRef.current = 'auto';
-          setBusy(false);
           setErrorMessage('');
           return;
         } catch {
@@ -1140,13 +1136,16 @@ export default function App() {
       if (sourceSwitchPosition.current !== null && !restoredPosition && Number.isFinite(v.duration) && v.duration > 0) {
         try {
           const target = Math.min(sourceSwitchPosition.current, Math.max(0, v.duration - 0.5));
-          sourceSwitchPosition.current = null;
-          restoredPosition = true;
           if (Math.abs(v.currentTime - target) > 0.75) {
             v.currentTime = target;
+            sourceSwitchPosition.current = null;
+            restoredPosition = true;
             // Do not resume at the beginning while the replacement seeks to the
             // saved playhead. The seeked event re-enters ready() below.
             if (v.seeking) return;
+          } else {
+            sourceSwitchPosition.current = null;
+            restoredPosition = true;
           }
         } catch {
           // If seeking is not available yet, keep the source and let the browser recover.
