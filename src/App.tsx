@@ -497,6 +497,9 @@ export default function App() {
         compatibleLang: sourceMatchesLanguage(s, targetLang),
       })).filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
       let candidatePool = pool.filter(x => x.compatibleLang);
+      if (!candidatePool.length && reason === 'downgrade') {
+        candidatePool = pool.filter(x => sourceMatchesLanguage(x.s, current?.languageCode || targetLang));
+      }
       if (!candidatePool.length && reason === 'error') candidatePool = pool;
       const ranked = reason === 'downgrade'
         ? candidatePool.filter(x => currentRank > 0 && x.rank > 0 && x.rank < currentRank)
@@ -2204,7 +2207,7 @@ export default function App() {
       const highestForLang = sources
         .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
         .filter(x => sourceMatchesLanguage(x.s, targetLang) && !failed.current.has(x.s.id))
-        .sort((a, b) => b.rank - a.rank)[0]?.i;
+        .sort((a, b) => Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank)[0]?.i;
 
       if (highestForLang !== undefined && highestForLang !== active) {
         void handoffToSource(highestForLang, source?.id);
