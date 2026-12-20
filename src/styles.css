@@ -804,3 +804,34 @@ input[type=range]{accent-color:var(--accent)}
 
 
 
+
+/* Brief confirmation when a failed source is replaced by another provider. */
+.source-fallback-notice{
+  position:fixed;
+  z-index:120;
+  top:clamp(18px,4vh,38px);
+  left:50%;
+  transform:translateX(-50%);
+  width:max-content;
+  max-width:min(92vw,680px);
+  padding:12px 18px;
+  border:1px solid rgba(255,255,255,.18);
+  border-radius:12px;
+  background:rgba(12,12,12,.9);
+  color:#fff;
+  box-shadow:0 12px 36px rgba(0,0,0,.38);
+  backdrop-filter:blur(16px);
+  font-size:13px;
+  font-weight:600;
+  line-height:1.4;
+  text-align:center;
+  pointer-events:none;
+  animation:source-fallback-in .18s ease-out;
+}
+@keyframes source-fallback-in{
+  from{opacity:0;translate:0 -6px}
+  to{opacity:1;translate:0 0}
+}
+@media(prefers-reduced-motion:reduce){
+  .source-fallback-notice{animation:none}
+}
