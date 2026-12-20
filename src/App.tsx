@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
   Check,
 } from 'lucide-react';
-import { loadMedia } from './lib/api';
+import { loadMedia, openMediaSourceStream } from './lib/api';
 import {
   detectAudioCapabilities,
   formatChannelLabel,
@@ -29,7 +29,7 @@ import {
   type AudioProfileId,
 } from './lib/audioDsp';
 import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
-import { isHlsUrl, isMp4Url, normalizePayload } from './lib/normalize';
+import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
 import { LuminaTelemetry } from './lib/telemetry';
@@ -285,6 +285,7 @@ export default function App() {
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const playbackStartedRef = useRef(false);
   const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
   const [controlsVisible, setControlsVisible] = useState(false);
   const [overlayMounted, setOverlayMounted] = useState(false);
@@ -539,7 +540,8 @@ export default function App() {
     [active, sources, unavailableMessage]
   );
 
-  // Load media sources & subtitles (prioritizing English + highest -> lowest quality)
+  // Discover sources incrementally over the MSA WebSocket. The legacy HTTP
+  // catalogue remains a fallback for deployments where WebSockets are unavailable.
   useEffect(() => {
     if (!id) {
       if (!/^tt\d+$/i.test(requestedId) || !tmdbToken) {
@@ -556,6 +558,7 @@ export default function App() {
     setBusy(true);
     setErrorMessage('');
     setStarted(false);
+    playbackStartedRef.current = false;
     setSources([]);
     setSubs([]);
     setHlsAudioTracks([]);
@@ -570,24 +573,90 @@ export default function App() {
     downgraded.current.clear();
     hasDowngraded.current = false;
 
-    const c = new AbortController();
+    const controller = new AbortController();
     let stopped = false;
-    const wait = (ms: number) =>
-      new Promise<void>(resolve => {
-        const timer = window.setTimeout(resolve, ms);
-        c.signal.addEventListener(
-          'abort',
-          () => {
-            window.clearTimeout(timer);
-            resolve();
-          },
-          { once: true }
-        );
-      });
+    let fallbackStarted = false;
+    let streamFinished = false;
+    let socket: WebSocket | null = null;
+    let accumulatedSources: StreamSource[] = [];
+    let accumulatedSubtitles: SubtitleTrack[] = [];
+    let subtitleSelectionInitialized = false;
 
-    (async () => {
+    const startupTier = (value: unknown) => {
+      const rank = qualityRank(value);
+      if (rank >= 1080 && rank <= 1440) return 0;
+      if (rank > 0 && rank < 1080) return 1;
+      if (rank > 1440) return 2;
+      return 3;
+    };
+    const orderSources = (items: StreamSource[]) => [...items].sort((a, b) =>
+      Number(sourceMatchesLanguage(b, 'en')) - Number(sourceMatchesLanguage(a, 'en')) ||
+      startupTier(a.quality) - startupTier(b.quality) ||
+      (startupTier(a.quality) === 0
+        ? qualityRank(b.quality) - qualityRank(a.quality)
+        : startupTier(a.quality) === 1
+          ? qualityRank(b.quality) - qualityRank(a.quality)
+          : qualityRank(a.quality) - qualityRank(b.quality)) ||
+      Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
+    );
+
+    const publishSources = (incoming: StreamSource[]) => {
+      if (!incoming.length || stopped) return;
+      const known = new Set(accumulatedSources.map(item => item.url + '|' + item.languageCode));
+      for (const item of incoming) {
+        const key = item.url + '|' + item.languageCode;
+        if (!known.has(key)) {
+          known.add(key);
+          accumulatedSources.push(item);
+        }
+      }
+
+      const preserveCurrentOrder = playbackStartedRef.current || qualityModeRef.current === 'manual';
+      const ordered = preserveCurrentOrder
+        ? [...accumulatedSources]
+        : orderSources(accumulatedSources);
+      setSources(ordered);
+
+      if (!preserveCurrentOrder && ordered.length) {
+        const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
+        const initialIndex = englishIndex >= 0 ? englishIndex : 0;
+        activeLanguageRef.current = englishIndex >= 0
+          ? 'en'
+          : (ordered[initialIndex].languageCode || 'en');
+        setActive(initialIndex);
+        setQuality('Auto');
+      }
+      setBusy(false);
+      setErrorMessage('');
+    };
+
+    const publishSubtitles = (incoming: SubtitleTrack[]) => {
+      if (!incoming.length || stopped) return;
+      const known = new Set(accumulatedSubtitles.map(item => item.url + '|' + item.languageCode));
+      for (const item of incoming) {
+        const key = item.url + '|' + item.languageCode;
+        if (!known.has(key)) {
+          known.add(key);
+          accumulatedSubtitles.push(item);
+        }
+      }
+      const ordered = [...accumulatedSubtitles].sort((a, b) =>
+        Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+        a.label.localeCompare(b.label)
+      );
+      setSubs(ordered);
+      const enSub = findBestSubtitleIndex(ordered, 'en');
+      if (!subtitleSelectionInitialized) {
+        subtitleSelectionInitialized = true;
+        setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(ordered, activeLanguageRef.current));
+      }
+    };
+
+    const loadHttpFallback = async () => {
+      if (fallbackStarted || stopped || controller.signal.aborted) return;
+      fallbackStarted = true;
       let attempt = 0;
-      while (!c.signal.aborted && !stopped) {
+      while (!controller.signal.aborted && !stopped) {
         try {
           const raw = await loadMedia(
             api,
@@ -598,35 +667,19 @@ export default function App() {
               title: q.get('title') || undefined,
               year: q.get('year') || undefined,
             },
-            c.signal
+            controller.signal
           );
-          if (c.signal.aborted) return;
-
-          const d = normalizePayload(raw, api);
-          const startupTier = (value: unknown) => {
-            const rank = qualityRank(value);
-            if (rank >= 1080 && rank <= 1440) return 0;
-            if (rank > 0 && rank < 1080) return 1;
-            if (rank > 1440) return 2;
-            return 3;
-          };
-          const ordered = [...d.streams].sort((a, b) =>
-            Number(sourceMatchesLanguage(b, 'en')) - Number(sourceMatchesLanguage(a, 'en')) ||
-            startupTier(a.quality) - startupTier(b.quality) ||
-            (startupTier(a.quality) === 0
-              ? qualityRank(b.quality) - qualityRank(a.quality)
-              : startupTier(a.quality) === 1
-                ? qualityRank(b.quality) - qualityRank(a.quality)
-                : qualityRank(a.quality) - qualityRank(b.quality)) ||
-            Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
-          );
-
-          if (!ordered.length) {
+          if (controller.signal.aborted || stopped) return;
+          const normalized = normalizePayload(raw, api);
+          if (!normalized.streams.length) {
             setBusy(false);
             setErrorMessage(unavailableMessage());
             return;
           }
 
+          const ordered = orderSources(normalized.streams);
+          accumulatedSources = ordered;
+          accumulatedSubtitles = normalized.subtitles;
           failed.current.clear();
           failedUrls.current.clear();
           downgraded.current.clear();
@@ -635,31 +688,85 @@ export default function App() {
           upgradeProbeInFlight.current = false;
           manualSourceSelectionPending.current = false;
           qualityModeRef.current = 'auto';
-          // The sorted list already places English 1080p–1440p sources first,
-          // then English lower tiers, then English high tiers; other languages follow.
           const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
           const initialIndex = englishIndex >= 0 ? englishIndex : 0;
           const initialLang = englishIndex >= 0 ? 'en' : (ordered[initialIndex].languageCode || 'en');
           activeLanguageRef.current = initialLang;
-
           setSources(ordered);
           setActive(initialIndex);
           setQuality('Auto');
-          setSubs(d.subtitles);
-          const enSub = findBestSubtitleIndex(d.subtitles, 'en');
-          setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(d.subtitles, initialLang));
+          setSubs(normalized.subtitles);
+          const enSub = findBestSubtitleIndex(normalized.subtitles, 'en');
+          setSubIndex(enSub >= 0 ? enSub : findBestSubtitleIndex(normalized.subtitles, initialLang));
+          setBusy(false);
+          setErrorMessage('');
           return;
         } catch {
-          if (c.signal.aborted) return;
+          if (controller.signal.aborted || stopped) return;
           attempt += 1;
-          await wait(Math.min(6000, 1000 * Math.pow(1.6, Math.min(attempt, 4))));
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, Math.min(6000, 1000 * Math.pow(1.6, Math.min(attempt, 4))));
+            controller.signal.addEventListener('abort', () => {
+              window.clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
         }
       }
-    })();
+    };
+
+    try {
+      socket = openMediaSourceStream(api, {
+        tmdbId: id,
+        mediaType: type,
+        ...(type === 'tv' ? { season: currentSeason, episode: currentEpisode } : {}),
+      });
+
+      socket.onmessage = message => {
+        if (stopped) return;
+        let event: any;
+        try {
+          event = JSON.parse(String(message.data));
+        } catch {
+          return;
+        }
+
+        if (event.type === 'resolver_result' && event.result) {
+          const normalized = normalizeResolverResult(
+            event.result,
+            String(event.provider || 'msa'),
+            Number(event.sequence || accumulatedSources.length + 1),
+            api
+          );
+          publishSources(normalized.streams);
+          publishSubtitles(normalized.subtitles);
+        } else if (event.type === 'subtitle_update' && Array.isArray(event.tracks)) {
+          const normalized = normalizePayload({ status: 'partial', subtitles: event.tracks }, api);
+          publishSubtitles(normalized.subtitles);
+        } else if (event.type === 'complete') {
+          streamFinished = true;
+          if (!accumulatedSources.length) void loadHttpFallback();
+        } else if (event.type === 'stream_error') {
+          streamFinished = true;
+          if (!accumulatedSources.length) void loadHttpFallback();
+        }
+        // provider_error is deliberately non-fatal: the other providers continue.
+      };
+
+      socket.onerror = () => {
+        if (!accumulatedSources.length) void loadHttpFallback();
+      };
+      socket.onclose = () => {
+        if (!streamFinished && !accumulatedSources.length) void loadHttpFallback();
+      };
+    } catch {
+      void loadHttpFallback();
+    }
 
     return () => {
       stopped = true;
-      c.abort();
+      controller.abort();
+      if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
   }, [id, type, currentSeason, currentEpisode, api, unavailableMessage]);
 
@@ -1987,6 +2094,7 @@ export default function App() {
           stallCount.current = 0;
           setBusy(false);
           setStarted(true);
+          playbackStartedRef.current = true;
           setPlaying(true);
         }}
         onWaiting={() => {
