@@ -319,7 +319,7 @@ export default function App() {
   });
   const id = resolvedId;
 
-  const video = useRef<HTMLVideoElement>(null);
+  const video = useRef<HTMLVideoElement | null>(null);
   const videoDeckA = useRef<HTMLVideoElement | null>(null);
   const videoDeckB = useRef<HTMLVideoElement | null>(null);
   const dualDeckRef = useRef<DualDeckPlaybackEngine | null>(null);
