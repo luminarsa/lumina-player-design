@@ -269,6 +269,7 @@ export default function App() {
   const activeLanguageRef = useRef<string>('en');
   const manualSourceSelectionPending = useRef(false);
   const upgradeProbeInFlight = useRef(false);
+  const backgroundQualitySwitchRef = useRef(false);
   const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
@@ -581,6 +582,9 @@ export default function App() {
     let accumulatedSources: StreamSource[] = [];
     let accumulatedSubtitles: SubtitleTrack[] = [];
     let subtitleSelectionInitialized = false;
+    let startupSelectionLocked = false;
+    let startupSelectedSourceId: string | null = null;
+    let startupSelectionTimer: number | null = null;
 
     const startupTier = (value: unknown) => {
       const rank = qualityRank(value);
@@ -600,34 +604,94 @@ export default function App() {
       Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
     );
 
+    const lockStartupSelection = () => {
+      if (startupSelectionLocked || stopped || !accumulatedSources.length) return;
+      startupSelectionLocked = true;
+      if (startupSelectionTimer !== null) {
+        window.clearTimeout(startupSelectionTimer);
+        startupSelectionTimer = null;
+      }
+
+      const ordered = orderSources(accumulatedSources);
+      accumulatedSources = ordered;
+      const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
+      const initialIndex = englishIndex >= 0 ? englishIndex : 0;
+      startupSelectedSourceId = ordered[initialIndex]?.id || null;
+      activeLanguageRef.current = englishIndex >= 0
+        ? 'en'
+        : (ordered[initialIndex].languageCode || 'en');
+      setSources(ordered);
+      setActive(initialIndex);
+      setQuality('Auto');
+      setBusy(false);
+      setErrorMessage('');
+    };
+
     const publishSources = (incoming: StreamSource[]) => {
       if (!incoming.length || stopped) return;
       const known = new Set(accumulatedSources.map(item => item.url + '|' + item.languageCode));
+      const addedSources: StreamSource[] = [];
       for (const item of incoming) {
         const key = item.url + '|' + item.languageCode;
         if (!known.has(key)) {
           known.add(key);
           accumulatedSources.push(item);
+          addedSources.push(item);
         }
       }
 
-      const preserveCurrentOrder = playbackStartedRef.current || qualityModeRef.current === 'manual';
-      const ordered = preserveCurrentOrder
-        ? [...accumulatedSources]
-        : orderSources(accumulatedSources);
-      setSources(ordered);
-
-      if (!preserveCurrentOrder && ordered.length) {
-        const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
-        const initialIndex = englishIndex >= 0 ? englishIndex : 0;
-        activeLanguageRef.current = englishIndex >= 0
-          ? 'en'
-          : (ordered[initialIndex].languageCode || 'en');
-        setActive(initialIndex);
-        setQuality('Auto');
+      if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
+        // Keep the chosen source stable as more resolver events arrive. Before the
+        // first frame only, allow one meaningful promotion: non-English -> English,
+        // or outside the target tier -> English 1080p-1440p.
+        if (!playbackStartedRef.current && qualityModeRef.current === 'auto') {
+          const current = accumulatedSources.find(item => item.id === startupSelectedSourceId);
+          const ordered = orderSources(accumulatedSources);
+          const preferred = ordered[0];
+          const promoteLanguage = !!current && !!preferred &&
+            !sourceMatchesLanguage(current, 'en') && sourceMatchesLanguage(preferred, 'en');
+          const promoteMiddleGround = !!current && !!preferred &&
+            sourceMatchesLanguage(current, 'en') &&
+            sourceMatchesLanguage(preferred, 'en') &&
+            !(qualityRank(current.quality) >= 1080 && qualityRank(current.quality) <= 1440) &&
+            qualityRank(preferred.quality) >= 1080 && qualityRank(preferred.quality) <= 1440;
+          if (preferred && (promoteLanguage || promoteMiddleGround)) {
+            accumulatedSources = ordered;
+            startupSelectedSourceId = preferred.id;
+            activeLanguageRef.current = 'en';
+            setSources(ordered);
+            setActive(0);
+            setBusy(false);
+            setErrorMessage('');
+            return;
+          }
+        }
+        // Append without re-sorting the active index. This prevents every arriving
+        // resolver from restarting playback.
+        if (addedSources.length) setSources(prev => [...prev, ...addedSources]);
+        return;
       }
-      setBusy(false);
-      setErrorMessage('');
+
+      const hasEnglishMiddleGround = accumulatedSources.some(item =>
+        sourceMatchesLanguage(item, 'en') &&
+        qualityRank(item.quality) >= 1080 &&
+        qualityRank(item.quality) <= 1440
+      );
+
+      // Start immediately when the preferred English 1080p-1440p tier arrives.
+      if (hasEnglishMiddleGround) {
+        lockStartupSelection();
+        return;
+      }
+
+      // Give the concurrent resolvers a very short opportunity to return the
+      // preferred English/middle-ground source. Never wait for the full search.
+      if (startupSelectionTimer === null) {
+        startupSelectionTimer = window.setTimeout(() => {
+          startupSelectionTimer = null;
+          lockStartupSelection();
+        }, 1200);
+      }
     };
 
     const publishSubtitles = (incoming: SubtitleTrack[]) => {
@@ -765,6 +829,7 @@ export default function App() {
 
     return () => {
       stopped = true;
+      if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
@@ -862,6 +927,8 @@ export default function App() {
     const v = video.current;
     if (!v || !source) return;
 
+    const backgroundQualitySwitch = backgroundQualitySwitchRef.current;
+    backgroundQualitySwitchRef.current = false;
     if (qualityModeRef.current === 'manual') {
       setQuality(prev => (prev.startsWith('hls:') ? prev : 'source:' + source.id));
     } else {
@@ -876,7 +943,7 @@ export default function App() {
     stallCount.current = 0;
     setHlsAudioTracks([]);
     setPlaybackResolution(`Connecting (${formatQualityLabel(source.quality)}) · ${source.serverName}`);
-    setBusy(true);
+    setBusy(!backgroundQualitySwitch);
     setErrorMessage('');
 
     const corsBlocked = corsBlockedUrls.current.has(source.url);
@@ -893,19 +960,6 @@ export default function App() {
         window.clearTimeout(noVideoTimer);
         noVideoTimer = null;
       }
-    };
-
-    const getBufferedAhead = () => {
-      let ahead = 0;
-      for (let i = 0; i < v.buffered.length; i++) {
-        const start = v.buffered.start(i);
-        const end = v.buffered.end(i);
-        if (v.currentTime >= start - 0.25 && v.currentTime <= end) {
-          ahead = end - v.currentTime;
-          break;
-        }
-      }
-      return ahead;
     };
 
     const tryFallbackOrFailover = () => {
@@ -1006,13 +1060,8 @@ export default function App() {
         }
       }
 
-      const ahead = getBufferedAhead();
-      const target =
-        Number.isFinite(v.duration) && v.duration > 0
-          ? Math.min(2.5, Math.max(1.0, v.duration * 0.02))
-          : 2.0;
-      if (ahead < target && v.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) return;
-
+      // Start as soon as the browser has decoded video and has future data.
+      // Do not wait for a multi-second buffer target before beginning playback.
       hasStarted = true;
       if (hls.current) hls.current.autoLevelCapping = -1;
       window.clearTimeout(slowStartupTimer);
@@ -1036,11 +1085,11 @@ export default function App() {
         sourceSwitchPosition.current = v.currentTime || 0;
         transitionSource(source.id, 'error');
       }
-    }, 9000);
+    }, 4000);
 
     const startupTimeout = window.setTimeout(() => {
       if (!disposed && !hasStarted) tryFallbackOrFailover();
-    }, 16000);
+    }, 9000);
 
     v.addEventListener('loadedmetadata', updateResolution);
     v.addEventListener('loadeddata', updateResolution);
@@ -1087,8 +1136,8 @@ export default function App() {
         maxBufferSize: 120 * 1000 * 1000,
         backBufferLength: 45,
         startFragPrefetch: true,
-        manifestLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 30000,
+        manifestLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 12000,
         xhrSetup: (xhr: XMLHttpRequest) => {
           applyHlsRequestHeaders(xhr, source.headers);
         },
@@ -1272,17 +1321,28 @@ export default function App() {
 
     const currentRank = qualityRank(source.quality);
     const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+    const needsEnglishPromotion = !sourceMatchesLanguage(source, 'en');
     const candidates = sources
-      .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+      .map((item, index) => ({
+        item,
+        index,
+        rank: qualityRank(item.quality),
+        englishPromotion: needsEnglishPromotion && sourceMatchesLanguage(item, 'en'),
+      }))
       .filter(x =>
         x.index !== active &&
-        x.rank > currentRank &&
+        (x.englishPromotion || (
+          x.rank > currentRank &&
+          sourceMatchesLanguage(x.item, targetLang)
+        )) &&
         !failed.current.has(x.item.id) &&
         !downgraded.current.has(x.item.id) &&
-        !upgradeAttempted.current.has(x.item.id) &&
-        sourceMatchesLanguage(x.item, targetLang)
+        !upgradeAttempted.current.has(x.item.id)
       )
-      .sort((a, b) => a.rank - b.rank);
+      .sort((a, b) =>
+        Number(b.englishPromotion) - Number(a.englishPromotion) ||
+        a.rank - b.rank
+      );
 
     if (!candidates.length) return;
     let cancelled = false;
@@ -1306,7 +1366,11 @@ export default function App() {
           ) {
             sourceSwitchPosition.current = liveVideo.currentTime || 0;
             lastAdaptiveSwitch.current = Date.now();
-            setBusy(true);
+            activeLanguageRef.current = candidate.item.languageCode || 'en';
+            // Candidate was already proven playable in the background. Keep the
+            // playback UI out of its loading state during an automatic quality step.
+            backgroundQualitySwitchRef.current = true;
+            setBusy(false);
             setActive(candidate.index);
             break;
           }
