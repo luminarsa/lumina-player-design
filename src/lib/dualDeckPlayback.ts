@@ -362,7 +362,7 @@ export class DualDeckPlaybackEngine {
    * Promote only a candidate which passed prepareStandby(). Returns the newly
    * active element so the React host can redirect its active-video reference.
    */
-  async commitStandby(): Promise<HTMLVideoElement> {
+  async commitStandby(shouldPlay = true): Promise<HTMLVideoElement> {
     if (this.disposed) throw new Error('Playback engine has been disposed');
     const nextId = this.other(this.activeId);
     const next = this.decks[nextId];
@@ -377,13 +377,16 @@ export class DualDeckPlaybackEngine {
     const wasMuted = previousVideo.muted;
     const desiredRate = previousVideo.playbackRate;
 
-    // Start muted first, then transfer audible ownership after play() succeeds.
     nextVideo.muted = true;
     nextVideo.volume = desiredVolume;
-    try {
-      await nextVideo.play();
-    } catch (error) {
-      throw new Error(error instanceof Error ? error.message : 'Standby deck could not start');
+    if (shouldPlay) {
+      try {
+        await nextVideo.play();
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : 'Standby deck could not start');
+      }
+    } else {
+      nextVideo.pause();
     }
 
     previousVideo.muted = true;
