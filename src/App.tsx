@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, VideoHTMLAttributes } from 'react';
 import Hls from 'hls.js';
 import {
   Play,
@@ -29,6 +29,7 @@ import {
   type AudioProfileId,
 } from './lib/audioDsp';
 import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
+import { DualDeckPlaybackEngine } from './lib/dualDeckPlayback';
 import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
@@ -319,6 +320,11 @@ export default function App() {
   const id = resolvedId;
 
   const video = useRef<HTMLVideoElement>(null);
+  const videoDeckA = useRef<HTMLVideoElement | null>(null);
+  const videoDeckB = useRef<HTMLVideoElement | null>(null);
+  const dualDeckRef = useRef<DualDeckPlaybackEngine | null>(null);
+  const handoffSourceUrlRef = useRef<string | null>(null);
+  const [activeDeckId, setActiveDeckId] = useState<0 | 1>(0);
   const hls = useRef<Hls | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   const corsBlockedUrls = useRef<Set<string>>(new Set());
@@ -420,6 +426,27 @@ export default function App() {
   const accentCss = '#' + (/^[0-9a-f]{3,8}$/i.test(accentColor) ? accentColor : 'ffffff');
   const title = meta.title || requestedTitle;
   const summary = type === 'tv' ? meta.episodeOverview || meta.overview : meta.overview;
+
+  // Keep both media elements mounted for the lifetime of the player. The
+  // current source engine continues to own the active deck; the dual-deck
+  // controller prepares and verifies candidates on the inactive deck.
+  useEffect(() => {
+    const first = videoDeckA.current;
+    const second = videoDeckB.current;
+    if (!first || !second) return;
+    const engine = new DualDeckPlaybackEngine(first, second, {
+      verificationTimeoutMs: 14000,
+      stablePlaybackMs: 1200,
+      minimumBufferSeconds: 1,
+    });
+    dualDeckRef.current = engine;
+    setActiveDeckId(0);
+    video.current = first;
+    return () => {
+      if (dualDeckRef.current === engine) dualDeckRef.current = null;
+      engine.destroy();
+    };
+  }, [videoKey]);
 
   // Probe browser/OS audio capabilities once on mount
   useEffect(() => {
@@ -983,6 +1010,38 @@ export default function App() {
     const v = video.current;
     if (!v || !source) return;
 
+    // A verified standby deck has already loaded and started this exact source.
+    // Do not tear it down and reload it when React updates the selected source.
+    if (
+      handoffSourceUrlRef.current === source.url &&
+      dualDeckRef.current?.activeVideo === v
+    ) {
+      handoffSourceUrlRef.current = null;
+      const promotedHls = dualDeckRef.current.activeHls;
+      hls.current = promotedHls;
+      setBusy(false);
+      setStarted(true);
+      setPlaying(true);
+      setDuration(v.duration || 0);
+      setClock(v.currentTime || 0);
+      const rank = resolutionRankFromDimensions(v.videoWidth, v.videoHeight);
+      setPlaybackResolution(rank > 0 ? `${formatQualityLabel(rank)} · ${source.serverName}` : `${formatQualityLabel(source.quality)} · ${source.serverName}`);
+      if (promotedHls?.audioTracks?.length) {
+        const optimal = selectOptimalHlsAudioTrack(promotedHls.audioTracks, audioCapsRef.current, activeLanguageRef.current);
+        if (optimal >= 0) promotedHls.audioTrack = optimal;
+        setHlsAudioTracks(normalizeHlsAudioTracks(promotedHls.audioTracks, promotedHls.audioTrack, audioCapsRef.current));
+      } else {
+        setHlsAudioTracks([]);
+      }
+      dspRef.current?.destroy();
+      dspRef.current = null;
+      setDspStatus(corsBlockedUrls.current.has(source.url) ? 'native-fallback' : 'pending');
+      window.setTimeout(() => ensureDspEngaged(), 0);
+      sourceTransitionPendingRef.current = false;
+      backgroundQualitySwitchRef.current = false;
+      return;
+    }
+
     const backgroundQualitySwitch = backgroundQualitySwitchRef.current;
     backgroundQualitySwitchRef.current = false;
     if (qualityModeRef.current === 'manual') {
@@ -993,6 +1052,8 @@ export default function App() {
 
     hls.current?.destroy();
     hls.current = null;
+    dualDeckRef.current?.setActiveHls(null, source);
+    let effectHls: Hls | null = null;
     manualHlsAudioTrack.current = null;
     highestHlsLevel.current = -1;
     lowBufferSamples.current = 0;
@@ -1232,6 +1293,8 @@ export default function App() {
         },
       });
       hls.current = h;
+      effectHls = h;
+      dualDeckRef.current?.setActiveHls(h, source);
 
       const isLevelSupported = (level: { videoCodec?: string; audioCodec?: string }) => {
         if (typeof MediaSource === 'undefined') return true;
@@ -1377,6 +1440,7 @@ export default function App() {
       v.onerror = tryFallbackOrFailover;
       v.load();
     } else {
+      dualDeckRef.current?.setActiveHls(null, source);
       if (!corsBlocked) {
         v.crossOrigin = 'anonymous';
       } else {
@@ -1392,8 +1456,10 @@ export default function App() {
       disposed = true;
       clearNoVideoTimer();
       clearStartupWatchdog();
-      hls.current?.destroy();
-      hls.current = null;
+      if (effectHls && hls.current === effectHls) {
+        effectHls.destroy();
+        hls.current = null;
+      }
       v.removeEventListener('seeked', ready);
       v.removeEventListener('canplay', ready);
       v.removeEventListener('canplaythrough', ready);
@@ -1654,7 +1720,7 @@ export default function App() {
       stop = true;
       if (obj) URL.revokeObjectURL(obj);
     };
-  }, [subs, subIndex]);
+  }, [subs, subIndex, activeDeckId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setSlowMessage(true), 8000);
@@ -2205,6 +2271,115 @@ export default function App() {
     }
   };
 
+  const videoEvents: VideoHTMLAttributes<HTMLVideoElement> = {
+    onTimeUpdate: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setClock(v.currentTime || 0);
+      if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
+        lastTelemetryPosition.current = v.currentTime;
+        void telemetryRef.current.send('timeupdate', {
+          position: v.currentTime, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      if (type === 'tv' && nextEpisode && !nextStarted.current && !nextPromptShown.current &&
+          v.duration > 0 && v.duration - v.currentTime <= 45) {
+        nextPromptShown.current = true;
+        setNextVisible(true);
+        setNextSeconds(15);
+      }
+    },
+    onDurationChange: event => {
+      if (event.currentTarget === video.current) setDuration(event.currentTarget.duration || 0);
+    },
+    onPlay: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setPlaying(true);
+      lastTelemetryPosition.current = v.currentTime || 0;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('play', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('play');
+    },
+    onPlaying: event => {
+      if (event.currentTarget !== video.current) return;
+      stallCount.current = 0;
+      setBusy(false);
+      setStarted(true);
+      playbackStartedRef.current = true;
+      sourceTransitionPendingRef.current = false;
+      setPlaying(true);
+    },
+    onWaiting: event => {
+      if (event.currentTarget !== video.current) return;
+      if (sourceTransitionPendingRef.current) return;
+      if (started && !busy && qualityModeRef.current === 'auto') {
+        stallCount.current += 1;
+        if (stallCount.current >= 2) {
+          stallCount.current = 0;
+          const engine = hls.current;
+          if (engine && engine.levels.length > 1) {
+            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            if (current > 0) {
+              engine.currentLevel = current - 1;
+              lastAdaptiveSwitch.current = Date.now();
+            }
+          }
+        }
+      }
+    },
+    onPause: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      setPlaying(false);
+      setControlsVisible(true);
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('pause', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('pause');
+    },
+    onSeeked: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      lastTelemetryPosition.current = v.currentTime;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('seeked', {
+          position: v.currentTime, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('seeked');
+    },
+    onEnded: event => {
+      if (event.currentTarget !== video.current) return;
+      const v = event.currentTarget;
+      if (telemetryRef.current) {
+        void telemetryRef.current.send('ended', {
+          position: v.currentTime || 0, duration: v.duration || 0,
+          season: type === 'tv' ? currentSeason : null,
+          episode: type === 'tv' ? currentEpisode : null,
+        });
+      }
+      postPlayerEvent('ended');
+      if (type === 'tv' && nextEpisode && !nextStarted.current) advanceEpisode();
+    },
+    onClick: event => {
+      if (event.currentTarget === video.current) togglePlay();
+    },
+  };
+
   const activeHlsTrack = hlsAudioTracks.find(t => t.active);
   const channelText = activeHlsTrack
     ? activeHlsTrack.channelLabel
@@ -2227,124 +2402,32 @@ export default function App() {
       }}
     >
       <video
-        key={videoKey}
-        ref={video}
-        className="video"
+        key={`deck-a-${videoKey}`}
+        ref={node => {
+          const previous = videoDeckA.current;
+          videoDeckA.current = node;
+          if (node && activeDeckId === 0) video.current = node;
+          else if (!node && activeDeckId === 0 && video.current === previous) video.current = null;
+        }}
+        className={`video ${activeDeckId === 0 ? 'video-active' : 'video-standby'}`}
         playsInline
         autoPlay
         preload="auto"
-        onTimeUpdate={() => {
-          const v = video.current;
-          if (!v) return;
-          setClock(v.currentTime || 0);
-          if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
-            lastTelemetryPosition.current = v.currentTime;
-            void telemetryRef.current.send('timeupdate', {
-              position: v.currentTime,
-              duration: v.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          if (
-            type === 'tv' &&
-            nextEpisode &&
-            !nextStarted.current &&
-            !nextPromptShown.current &&
-            v.duration > 0 &&
-            v.duration - v.currentTime <= 45
-          ) {
-            nextPromptShown.current = true;
-            setNextVisible(true);
-            setNextSeconds(15);
-          }
+        {...videoEvents}
+      />
+      <video
+        key={`deck-b-${videoKey}`}
+        ref={node => {
+          const previous = videoDeckB.current;
+          videoDeckB.current = node;
+          if (node && activeDeckId === 1) video.current = node;
+          else if (!node && activeDeckId === 1 && video.current === previous) video.current = null;
         }}
-        onDurationChange={() => setDuration(video.current?.duration || 0)}
-        onPlay={() => {
-          setPlaying(true);
-          lastTelemetryPosition.current = video.current?.currentTime || 0;
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('play', {
-              position: video.current?.currentTime || 0,
-              duration: video.current?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('play');
-        }}
-        onPlaying={() => {
-          stallCount.current = 0;
-          setBusy(false);
-          setStarted(true);
-          playbackStartedRef.current = true;
-          sourceTransitionPendingRef.current = false;
-          setPlaying(true);
-        }}
-        onWaiting={() => {
-          // Source replacement temporarily emits waiting while the new stream
-          // seeks to the saved playhead. Do not interpret that handoff as a stall.
-          if (sourceTransitionPendingRef.current) return;
-          if (started && !busy && qualityModeRef.current === 'auto') {
-            stallCount.current += 1;
-            if (stallCount.current >= 2) {
-              stallCount.current = 0;
-              const engine = hls.current;
-              if (engine && engine.levels.length > 1) {
-                const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
-                if (current > 0) {
-                  engine.currentLevel = current - 1;
-                  lastAdaptiveSwitch.current = Date.now();
-                  return;
-                }
-              }
-              // Do not hand off to a different provider source for a transient
-              // waiting event. Fatal media errors still use the existing failover path.
-            }
-          }
-        }}
-        onPause={() => {
-          setPlaying(false);
-          setControlsVisible(true);
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('pause', {
-              position: video.current?.currentTime || 0,
-              duration: video.current?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('pause');
-        }}
-        onSeeked={() => {
-          const v = video.current;
-          if (v) {
-            lastTelemetryPosition.current = v.currentTime;
-            if (telemetryRef.current) {
-              void telemetryRef.current.send('seeked', {
-                position: v.currentTime,
-                duration: v.duration || 0,
-                season: type === 'tv' ? currentSeason : null,
-                episode: type === 'tv' ? currentEpisode : null,
-              });
-            }
-          }
-          postPlayerEvent('seeked');
-        }}
-        onEnded={() => {
-          const v = video.current;
-          if (telemetryRef.current) {
-            void telemetryRef.current.send('ended', {
-              position: v?.currentTime || 0,
-              duration: v?.duration || 0,
-              season: type === 'tv' ? currentSeason : null,
-              episode: type === 'tv' ? currentEpisode : null,
-            });
-          }
-          postPlayerEvent('ended');
-          if (type === 'tv' && nextEpisode && !nextStarted.current) advanceEpisode();
-        }}
-        onClick={togglePlay}
+        className={`video ${activeDeckId === 1 ? 'video-active' : 'video-standby'}`}
+        playsInline
+        autoPlay
+        preload="auto"
+        {...videoEvents}
       />
 
       <div className={started && playing && !controlsVisible && !nextVisible ? 'shade shade-clear' : 'shade'} />
