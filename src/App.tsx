@@ -76,6 +76,47 @@ function safeDecodeUrl(url: string): string {
   }
 }
 
+// Browsers own these headers and do not allow JavaScript to override them.
+// Apply the remaining provider headers to every HLS manifest, playlist and segment request.
+const BROWSER_MANAGED_HEADERS = new Set([
+  'accept-encoding',
+  'access-control-request-headers',
+  'access-control-request-method',
+  'connection',
+  'content-length',
+  'cookie',
+  'cookie2',
+  'host',
+  'origin',
+  'referer',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'transfer-encoding',
+  'user-agent',
+]);
+
+function applyHlsRequestHeaders(xhr: XMLHttpRequest, headers?: Record<string, string>) {
+  if (!headers) return;
+  for (const [rawName, rawValue] of Object.entries(headers)) {
+    const name = rawName.trim();
+    const lowerName = name.toLowerCase();
+    const value = String(rawValue ?? '').trim();
+    if (
+      !name ||
+      !value ||
+      BROWSER_MANAGED_HEADERS.has(lowerName) ||
+      lowerName.startsWith('proxy-') ||
+      lowerName.startsWith('sec-')
+    ) continue;
+    try {
+      xhr.setRequestHeader(name, value);
+    } catch {
+      // A browser may reject additional forbidden headers; keep other headers usable.
+    }
+  }
+}
+
 function isSrtSubtitle(track: SubtitleTrack): boolean {
   if ((track.format || '').toLowerCase().includes('srt')) return true;
   if (/\.srt(?:[?#&]|$)/i.test(track.url)) return true;
@@ -865,16 +906,22 @@ export default function App() {
         backBufferLength: 45,
         startFragPrefetch: true,
         manifestLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 20000,
+        fragLoadingTimeOut: 30000,
+        xhrSetup: (xhr: XMLHttpRequest) => {
+          applyHlsRequestHeaders(xhr, source.headers);
+        },
       });
       hls.current = h;
 
-      const isLevelSupported = (level: { videoCodec?: string }) => {
-        if (!level.videoCodec || typeof MediaSource === 'undefined') return true;
+      const isLevelSupported = (level: { videoCodec?: string; audioCodec?: string }) => {
+        if (typeof MediaSource === 'undefined') return true;
+        const codecs = [level.videoCodec, level.audioCodec].filter(Boolean).join(', ');
+        if (!codecs) return true;
+        const mimeType = level.videoCodec ? 'video/mp4' : 'audio/mp4';
         try {
-          return MediaSource.isTypeSupported(`video/mp4; codecs="${level.videoCodec}"`);
+          return MediaSource.isTypeSupported(`${mimeType}; codecs="${codecs}"`);
         } catch {
-          return true;
+          return false;
         }
       };
 
@@ -891,24 +938,33 @@ export default function App() {
             rank: levelRank(level),
           }));
           const supportedCandidates = candidates.filter(c => c.supported);
-          const pickFrom = supportedCandidates.length ? supportedCandidates : candidates;
-          const highestEntry = pickFrom.reduce((best, cur) => {
-            if (cur.rank !== best.rank) return cur.rank > best.rank ? cur : best;
-            if ((cur.level.height || 0) !== (best.level.height || 0)) {
-              return (cur.level.height || 0) > (best.level.height || 0) ? cur : best;
-            }
-            return (cur.level.bitrate || 0) > (best.level.bitrate || 0) ? cur : best;
-          }, pickFrom[0]);
+          // Never force a codec the browser has reported it cannot decode.
+          // If the browser cannot positively identify a supported level, leave
+          // HLS.js in automatic mode instead of forcing the highest unsupported one.
+          if (!supportedCandidates.length) {
+            highestHlsLevel.current = -1;
+            h.startLevel = -1;
+            h.currentLevel = -1;
+            h.nextLevel = -1;
+            h.loadLevel = -1;
+          } else {
+            const highestEntry = supportedCandidates.reduce((best, cur) => {
+              if (cur.rank !== best.rank) return cur.rank > best.rank ? cur : best;
+              if ((cur.level.height || 0) !== (best.level.height || 0)) {
+                return (cur.level.height || 0) > (best.level.height || 0) ? cur : best;
+              }
+              return (cur.level.bitrate || 0) > (best.level.bitrate || 0) ? cur : best;
+            }, supportedCandidates[0]);
 
-          const highest = highestEntry.index;
-          highestHlsLevel.current = highest;
-          h.startLevel = highest;
-          h.currentLevel = highest;
-          h.nextLevel = highest;
-          h.loadLevel = highest;
+            const highest = highestEntry.index;
+            highestHlsLevel.current = highest;
+            h.startLevel = highest;
+            h.currentLevel = highest;
+            h.nextLevel = highest;
+            h.loadLevel = highest;
 
-          const topRank = highestEntry.rank;
-          if (topRank > 0) {
+            const topRank = highestEntry.rank;
+            if (topRank > 0) {
             const advertisedRank = qualityRank(source.quality);
             if (advertisedRank !== topRank) {
               setSources(prev =>
@@ -943,6 +999,7 @@ export default function App() {
                 return;
               }
             }
+          }
           }
         }
         syncHlsAudioTracks(h, true);
