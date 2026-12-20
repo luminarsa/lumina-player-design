@@ -177,8 +177,13 @@ export class DualDeckPlaybackEngine {
           const preferred = pool.reduce((best, current) =>
             current.rank > best.rank || (current.rank === best.rank && current.bitrate > best.bitrate)
               ? current : best, pool[0]);
+          const highest = ranked.reduce((best, current) =>
+            current.rank > best.rank || (current.rank === best.rank && current.bitrate > best.bitrate)
+              ? current : best, ranked[0]);
+          // Begin in the preferred 1080p–1440p band, but retain headroom for
+          // HLS.js to adapt upward to 4K when bandwidth and decoding allow it.
           hls.startLevel = preferred.index;
-          hls.autoLevelCapping = preferred.index;
+          hls.autoLevelCapping = highest.index;
           hls.loadLevel = preferred.index;
         }
       });
