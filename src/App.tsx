@@ -905,6 +905,7 @@ export default function App() {
       hls.current = promotedHls;
       setBusy(false);
       setStarted(true);
+      playbackStartedRef.current = true;
       setPlaying(!v.paused);
       setDuration(v.duration || 0);
       setClock(v.currentTime || 0);
@@ -1404,6 +1405,7 @@ export default function App() {
           setActiveDeckId(engine.activeDeckId);
           setActive(candidate.index);
           setStarted(true);
+          playbackStartedRef.current = true;
           setPlaying(true);
           setBusy(false);
           setDuration(promoted.duration || 0);
