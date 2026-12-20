@@ -285,19 +285,14 @@ function isSrtSubtitle(track: SubtitleTrack): boolean {
 }
 
 function convertSrtToVtt(raw: string): string {
-  const clean = raw.replace(/^\uFEFF/, '').replace(/\r
-?/g, '
-');
+  const clean = raw.replace(/^\\uFEFF/, '').replace(/\\r\\n?/g, '\\n');
   const converted = clean
-    .replace(/^\s*\d+\s*$/gm, '')
-    .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, (_, time, ms) => {
+    .replace(/^\\s*\\d+\\s*$/gm, '')
+    .replace(/(\\d{1,2}:\\d{2}:\\d{2}),(\\d{3})/g, (_, time, ms) => {
       const padded = time.length === 7 ? '0' + time : time;
       return `${padded}.${ms}`;
     });
-  return 'WEBVTT
-
-' + converted.trim() + '
-';
+  return 'WEBVTT\\n\\n' + converted.trim() + '\\n';
 }
 
 function findBestSubtitleIndex(subtitles: SubtitleTrack[], languageCode: string): number {
