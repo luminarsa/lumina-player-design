@@ -581,6 +581,8 @@ export default function App() {
     let accumulatedSources: StreamSource[] = [];
     let accumulatedSubtitles: SubtitleTrack[] = [];
     let subtitleSelectionInitialized = false;
+    let startupSelectionLocked = false;
+    let startupSelectionTimer: number | null = null;
 
     const startupTier = (value: unknown) => {
       const rank = qualityRank(value);
@@ -600,6 +602,28 @@ export default function App() {
       Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
     );
 
+    const lockStartupSelection = () => {
+      if (startupSelectionLocked || stopped || !accumulatedSources.length) return;
+      startupSelectionLocked = true;
+      if (startupSelectionTimer !== null) {
+        window.clearTimeout(startupSelectionTimer);
+        startupSelectionTimer = null;
+      }
+
+      const ordered = orderSources(accumulatedSources);
+      accumulatedSources = ordered;
+      const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
+      const initialIndex = englishIndex >= 0 ? englishIndex : 0;
+      activeLanguageRef.current = englishIndex >= 0
+        ? 'en'
+        : (ordered[initialIndex].languageCode || 'en');
+      setSources(ordered);
+      setActive(initialIndex);
+      setQuality('Auto');
+      setBusy(false);
+      setErrorMessage('');
+    };
+
     const publishSources = (incoming: StreamSource[]) => {
       if (!incoming.length || stopped) return;
       const known = new Set(accumulatedSources.map(item => item.url + '|' + item.languageCode));
@@ -611,23 +635,33 @@ export default function App() {
         }
       }
 
-      const preserveCurrentOrder = playbackStartedRef.current || qualityModeRef.current === 'manual';
-      const ordered = preserveCurrentOrder
-        ? [...accumulatedSources]
-        : orderSources(accumulatedSources);
-      setSources(ordered);
-
-      if (!preserveCurrentOrder && ordered.length) {
-        const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
-        const initialIndex = englishIndex >= 0 ? englishIndex : 0;
-        activeLanguageRef.current = englishIndex >= 0
-          ? 'en'
-          : (ordered[initialIndex].languageCode || 'en');
-        setActive(initialIndex);
-        setQuality('Auto');
+      if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
+        // Once startup is committed, append new candidates without re-sorting the
+        // active index. This prevents every arriving resolver from restarting playback.
+        setSources([...accumulatedSources]);
+        return;
       }
-      setBusy(false);
-      setErrorMessage('');
+
+      const hasEnglishMiddleGround = accumulatedSources.some(item =>
+        sourceMatchesLanguage(item, 'en') &&
+        qualityRank(item.quality) >= 1080 &&
+        qualityRank(item.quality) <= 1440
+      );
+
+      // Start immediately when the preferred English 1080p-1440p tier arrives.
+      if (hasEnglishMiddleGround) {
+        lockStartupSelection();
+        return;
+      }
+
+      // Give the concurrent resolvers a very short opportunity to return the
+      // preferred English/middle-ground source. Never wait for the full search.
+      if (startupSelectionTimer === null) {
+        startupSelectionTimer = window.setTimeout(() => {
+          startupSelectionTimer = null;
+          lockStartupSelection();
+        }, 1200);
+      }
     };
 
     const publishSubtitles = (incoming: SubtitleTrack[]) => {
@@ -765,6 +799,7 @@ export default function App() {
 
     return () => {
       stopped = true;
+      if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
@@ -1006,13 +1041,8 @@ export default function App() {
         }
       }
 
-      const ahead = getBufferedAhead();
-      const target =
-        Number.isFinite(v.duration) && v.duration > 0
-          ? Math.min(2.5, Math.max(1.0, v.duration * 0.02))
-          : 2.0;
-      if (ahead < target && v.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) return;
-
+      // Start as soon as the browser has decoded video and has future data.
+      // Do not wait for a multi-second buffer target before beginning playback.
       hasStarted = true;
       if (hls.current) hls.current.autoLevelCapping = -1;
       window.clearTimeout(slowStartupTimer);
@@ -1036,11 +1066,11 @@ export default function App() {
         sourceSwitchPosition.current = v.currentTime || 0;
         transitionSource(source.id, 'error');
       }
-    }, 9000);
+    }, 4000);
 
     const startupTimeout = window.setTimeout(() => {
       if (!disposed && !hasStarted) tryFallbackOrFailover();
-    }, 16000);
+    }, 9000);
 
     v.addEventListener('loadedmetadata', updateResolution);
     v.addEventListener('loadeddata', updateResolution);
@@ -1087,8 +1117,8 @@ export default function App() {
         maxBufferSize: 120 * 1000 * 1000,
         backBufferLength: 45,
         startFragPrefetch: true,
-        manifestLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 30000,
+        manifestLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 12000,
         xhrSetup: (xhr: XMLHttpRequest) => {
           applyHlsRequestHeaders(xhr, source.headers);
         },
@@ -1306,7 +1336,9 @@ export default function App() {
           ) {
             sourceSwitchPosition.current = liveVideo.currentTime || 0;
             lastAdaptiveSwitch.current = Date.now();
-            setBusy(true);
+            // Candidate was already proven playable in the background. Keep the
+            // playback UI out of its loading state during an automatic quality step.
+            setBusy(false);
             setActive(candidate.index);
             break;
           }
