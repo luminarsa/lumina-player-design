@@ -1332,17 +1332,28 @@ export default function App() {
 
     const currentRank = qualityRank(source.quality);
     const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+    const needsEnglishPromotion = !sourceMatchesLanguage(source, 'en');
     const candidates = sources
-      .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+      .map((item, index) => ({
+        item,
+        index,
+        rank: qualityRank(item.quality),
+        englishPromotion: needsEnglishPromotion && sourceMatchesLanguage(item, 'en'),
+      }))
       .filter(x =>
         x.index !== active &&
-        x.rank > currentRank &&
+        (x.englishPromotion || (
+          x.rank > currentRank &&
+          sourceMatchesLanguage(x.item, targetLang)
+        )) &&
         !failed.current.has(x.item.id) &&
         !downgraded.current.has(x.item.id) &&
-        !upgradeAttempted.current.has(x.item.id) &&
-        sourceMatchesLanguage(x.item, targetLang)
+        !upgradeAttempted.current.has(x.item.id)
       )
-      .sort((a, b) => a.rank - b.rank);
+      .sort((a, b) =>
+        Number(b.englishPromotion) - Number(a.englishPromotion) ||
+        a.rank - b.rank
+      );
 
     if (!candidates.length) return;
     let cancelled = false;
@@ -1366,6 +1377,7 @@ export default function App() {
           ) {
             sourceSwitchPosition.current = liveVideo.currentTime || 0;
             lastAdaptiveSwitch.current = Date.now();
+            activeLanguageRef.current = candidate.item.languageCode || 'en';
             // Candidate was already proven playable in the background. Keep the
             // playback UI out of its loading state during an automatic quality step.
             backgroundQualitySwitchRef.current = true;
