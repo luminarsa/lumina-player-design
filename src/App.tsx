@@ -960,19 +960,6 @@ export default function App() {
       }
     };
 
-    const getBufferedAhead = () => {
-      let ahead = 0;
-      for (let i = 0; i < v.buffered.length; i++) {
-        const start = v.buffered.start(i);
-        const end = v.buffered.end(i);
-        if (v.currentTime >= start - 0.25 && v.currentTime <= end) {
-          ahead = end - v.currentTime;
-          break;
-        }
-      }
-      return ahead;
-    };
-
     const tryFallbackOrFailover = () => {
       if (disposed) return;
       clearNoVideoTimer();
