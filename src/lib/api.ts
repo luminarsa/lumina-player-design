@@ -45,3 +45,15 @@ export async function loadMedia(
 
   return await response.json() as AggregatorResponse;
 }
+
+
+export function openMediaSourceStream(baseUrl: string, request: SourceRequest): WebSocket {
+  const base = new URL(baseUrl);
+  base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+  base.pathname = request.mediaType === 'movie'
+    ? '/api/sources/movie/' + encodeURIComponent(request.tmdbId) + '/events'
+    : '/api/sources/tv/' + encodeURIComponent(request.tmdbId) + '/' + request.season + '/' + request.episode + '/events';
+  base.search = '';
+  base.hash = '';
+  return new WebSocket(base.toString());
+}
