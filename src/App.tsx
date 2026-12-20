@@ -1459,7 +1459,7 @@ export default function App() {
     }
 
     const currentRank = qualityRank(source.quality);
-    const targetLang = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
+    const targetLang = 'en';
     const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
       ? 'hls'
       : isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
