@@ -408,7 +408,6 @@ export default function App() {
       const livePosition = liveVideo.currentTime || 0;
       const targetLanguage = activeLanguageRef.current || target.languageCode || 'en';
       const wasPlaying = !liveVideo.paused || playing;
-      const wasBusy = busy;
       try {
         sourceTransitionPendingRef.current = true;
         const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
@@ -464,6 +463,7 @@ export default function App() {
         setDspStatus(corsBlockedUrls.current.has(target.url) ? 'native-fallback' : 'pending');
         window.setTimeout(() => ensureDspEngaged(), 0);
         sourceTransitionPendingRef.current = false;
+        manualSourceSelectionPending.current = false;
         backgroundQualitySwitchRef.current = false;
         engine.clearStandby();
         return true;
@@ -905,7 +905,7 @@ export default function App() {
       hls.current = promotedHls;
       setBusy(false);
       setStarted(true);
-      setPlaying(true);
+      setPlaying(!v.paused);
       setDuration(v.duration || 0);
       setClock(v.currentTime || 0);
       const rank = resolutionRankFromDimensions(v.videoWidth, v.videoHeight);
