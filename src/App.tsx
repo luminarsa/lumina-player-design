@@ -1573,6 +1573,12 @@ export default function App() {
         oldHls?.destroy();
         hls.current = engine.activeHls;
         oldVideo.pause();
+        promotedVideo.onerror = () => transitionSource(selected!.item.id, 'error');
+        if (hls.current) {
+          hls.current.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) transitionSource(selected!.item.id, 'error');
+          });
+        }
         handoffSourceUrlRef.current = selected.item.url;
         sourceSwitchPosition.current = null;
         lastAdaptiveSwitch.current = Date.now();
