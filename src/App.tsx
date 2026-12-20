@@ -1419,6 +1419,7 @@ export default function App() {
         }
       } finally {
         upgradeProbeInFlight.current = false;
+        if (playbackStartedRef.current) setQualityProbeTick(tick => tick + 1);
       }
     })();
     return () => { cancelled = true; };
