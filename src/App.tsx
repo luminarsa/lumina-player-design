@@ -117,6 +117,85 @@ function applyHlsRequestHeaders(xhr: XMLHttpRequest, headers?: Record<string, st
   }
 }
 
+
+type SourceProbeResult = { playable: boolean; width: number; height: number };
+
+// Probe a candidate on a detached video element so the active playback is never touched.
+function probeSourceInBackground(source: StreamSource, timeoutMs = 12000): Promise<SourceProbeResult> {
+  return new Promise(resolve => {
+    const probe = document.createElement('video');
+    probe.muted = true;
+    probe.defaultMuted = true;
+    probe.playsInline = true;
+    probe.preload = 'auto';
+    probe.style.position = 'fixed';
+    probe.style.width = '1px';
+    probe.style.height = '1px';
+    probe.style.opacity = '0';
+    probe.style.pointerEvents = 'none';
+    document.body.appendChild(probe);
+
+    let settled = false;
+    let engine: Hls | null = null;
+    const finish = (playable: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      probe.removeEventListener('playing', onPlaying);
+      probe.removeEventListener('error', onError);
+      engine?.destroy();
+      engine = null;
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.replaceChildren();
+      probe.load();
+      probe.remove();
+      resolve({ playable, width: probe.videoWidth || 0, height: probe.videoHeight || 0 });
+    };
+    const onPlaying = () => {
+      if (probe.videoWidth > 0 && probe.videoHeight > 0) finish(true);
+    };
+    const onError = () => finish(false);
+    const timer = window.setTimeout(() => finish(false), timeoutMs);
+
+    probe.addEventListener('playing', onPlaying);
+    probe.addEventListener('error', onError);
+
+    const play = () => {
+      void probe.play().catch(() => finish(false));
+    };
+
+    if (isHlsUrl(source.url, source.mimeType, source.sourceType) && Hls.isSupported()) {
+      engine = new Hls({
+        enableWorker: true,
+        capLevelToPlayerSize: false,
+        startLevel: -1,
+        manifestLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 10000,
+        xhrSetup: (xhr: XMLHttpRequest) => applyHlsRequestHeaders(xhr, source.headers),
+      });
+      engine.attachMedia(probe);
+      engine.on(Hls.Events.MEDIA_ATTACHED, () => {
+        engine?.loadSource(source.url);
+      });
+      engine.on(Hls.Events.MANIFEST_PARSED, play);
+      engine.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) finish(false);
+      });
+    } else {
+      if (isHlsUrl(source.url, source.mimeType, source.sourceType)) {
+        if (!probe.canPlayType('application/vnd.apple.mpegurl')) {
+          finish(false);
+          return;
+        }
+      }
+      probe.src = source.url;
+      probe.load();
+      play();
+    }
+  });
+}
+
 function isSrtSubtitle(track: SubtitleTrack): boolean {
   if ((track.format || '').toLowerCase().includes('srt')) return true;
   if (/\.srt(?:[?#&]|$)/i.test(track.url)) return true;
@@ -188,6 +267,9 @@ export default function App() {
   const highestHlsLevel = useRef(-1);
   const qualityModeRef = useRef<'auto' | 'manual'>('auto');
   const activeLanguageRef = useRef<string>('en');
+  const manualSourceSelectionPending = useRef(false);
+  const upgradeProbeInFlight = useRef(false);
+  const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
   const [currentSeason, setCurrentSeason] = useState(initialSeason);
@@ -415,7 +497,8 @@ export default function App() {
       }
 
       if (next !== undefined) {
-        if (reason === 'error') {
+        if (reason === 'error' && manualSourceSelectionPending.current) {
+          manualSourceSelectionPending.current = false;
           const failedSource = current;
           const fallbackSource = sources[next];
           const failedLabel = failedSource
@@ -520,11 +603,22 @@ export default function App() {
           if (c.signal.aborted) return;
 
           const d = normalizePayload(raw, api);
-          const ordered = [...d.streams].sort(
-            (a, b) =>
-              Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
-              qualityRank(b.quality) - qualityRank(a.quality) ||
-              Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
+          const startupTier = (value: unknown) => {
+            const rank = qualityRank(value);
+            if (rank >= 1080 && rank <= 1440) return 0;
+            if (rank > 0 && rank < 1080) return 1;
+            if (rank > 1440) return 2;
+            return 3;
+          };
+          const ordered = [...d.streams].sort((a, b) =>
+            Number(isEnglishCode(b.languageCode)) - Number(isEnglishCode(a.languageCode)) ||
+            startupTier(a.quality) - startupTier(b.quality) ||
+            (startupTier(a.quality) === 0
+              ? qualityRank(b.quality) - qualityRank(a.quality)
+              : startupTier(a.quality) === 1
+                ? qualityRank(b.quality) - qualityRank(a.quality)
+                : qualityRank(a.quality) - qualityRank(b.quality)) ||
+            Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
           );
 
           if (!ordered.length) {
@@ -537,9 +631,12 @@ export default function App() {
           failedUrls.current.clear();
           downgraded.current.clear();
           hasDowngraded.current = false;
+          upgradeAttempted.current.clear();
+          upgradeProbeInFlight.current = false;
+          manualSourceSelectionPending.current = false;
           qualityModeRef.current = 'auto';
-          // Start with the best English-capable source whenever one exists.
-          // Only use another language when the catalogue has no English source.
+          // The sorted list already places English 1080p–1440p sources first,
+          // then English lower tiers, then English high tiers; other languages follow.
           const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
           const initialIndex = englishIndex >= 0 ? englishIndex : 0;
           const initialLang = englishIndex >= 0 ? 'en' : (ordered[initialIndex].languageCode || 'en');
@@ -777,31 +874,7 @@ export default function App() {
             );
           }
 
-          if (
-            qualityModeRef.current === 'auto' &&
-            !hasDowngraded.current &&
-            confirmedRank < advertisedRank
-          ) {
-            const targetLang = activeLanguageRef.current || source.languageCode || 'en';
-            const better = sources
-              .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
-              .filter(
-                x =>
-                  x.index !== active &&
-                  !failed.current.has(x.item.id) &&
-                  !downgraded.current.has(x.item.id) &&
-                  sourceMatchesLanguage(x.item, targetLang) &&
-                  x.rank > confirmedRank
-              )
-              .sort((a, b) => b.rank - a.rank);
-
-            if (better.length) {
-              sourceSwitchPosition.current = v.currentTime || 0;
-              lastAdaptiveSwitch.current = Date.now();
-              setBusy(true);
-              setActive(better[0].index);
-            }
-          }
+          // Higher-quality external sources are verified after playback starts, in the background.
         }
       } else {
         scheduleVideoTrackCheck();
@@ -855,11 +928,11 @@ export default function App() {
         sourceSwitchPosition.current = v.currentTime || 0;
         transitionSource(source.id, 'error');
       }
-    }, 22000);
+    }, 9000);
 
     const startupTimeout = window.setTimeout(() => {
       if (!disposed && !hasStarted) tryFallbackOrFailover();
-    }, 38000);
+    }, 16000);
 
     v.addEventListener('loadedmetadata', updateResolution);
     v.addEventListener('loadeddata', updateResolution);
@@ -949,22 +1022,30 @@ export default function App() {
             h.nextLevel = -1;
             h.loadLevel = -1;
           } else {
-            const highestEntry = supportedCandidates.reduce((best, cur) => {
-              if (cur.rank !== best.rank) return cur.rank > best.rank ? cur : best;
-              if ((cur.level.height || 0) !== (best.level.height || 0)) {
-                return (cur.level.height || 0) > (best.level.height || 0) ? cur : best;
+            const middleCandidates = supportedCandidates.filter(c => c.rank >= 1080 && c.rank <= 1440);
+            const lowerCandidates = supportedCandidates.filter(c => c.rank > 0 && c.rank < 1080);
+            const startupCandidates = middleCandidates.length
+              ? middleCandidates
+              : lowerCandidates.length
+                ? lowerCandidates
+                : supportedCandidates;
+            const preferredEntry = startupCandidates.reduce((best, cur) => {
+              if (cur.rank !== best.rank) {
+                return middleCandidates.length || lowerCandidates.length
+                  ? (cur.rank > best.rank ? cur : best)
+                  : (cur.rank < best.rank ? cur : best);
               }
               return (cur.level.bitrate || 0) > (best.level.bitrate || 0) ? cur : best;
-            }, supportedCandidates[0]);
+            }, startupCandidates[0]);
 
-            const highest = highestEntry.index;
-            highestHlsLevel.current = highest;
+            const highest = preferredEntry.index;
+            highestHlsLevel.current = supportedCandidates.reduce((best, cur) => cur.rank > best.rank ? cur : best, supportedCandidates[0]).index;
             h.startLevel = highest;
-            h.currentLevel = highest;
-            h.nextLevel = highest;
+            h.currentLevel = -1;
+            h.nextLevel = -1;
             h.loadLevel = highest;
 
-            const topRank = highestEntry.rank;
+            const topRank = preferredEntry.rank;
             if (topRank > 0) {
             const advertisedRank = qualityRank(source.quality);
             if (advertisedRank !== topRank) {
@@ -974,32 +1055,7 @@ export default function App() {
             }
             setPlaybackResolution(`Buffering ${formatQualityLabel(topRank)} · ${source.serverName}`);
 
-            if (
-              qualityModeRef.current === 'auto' &&
-              !hasDowngraded.current &&
-              topRank < advertisedRank
-            ) {
-              const targetLang = activeLanguageRef.current || source.languageCode || 'en';
-              const better = sources
-                .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
-                .filter(
-                  x =>
-                    x.index !== active &&
-                    !failed.current.has(x.item.id) &&
-                    !downgraded.current.has(x.item.id) &&
-                    sourceMatchesLanguage(x.item, targetLang) &&
-                    x.rank > topRank
-                )
-                .sort((a, b) => b.rank - a.rank);
-
-              if (better.length) {
-                sourceSwitchPosition.current = v.currentTime || 0;
-                lastAdaptiveSwitch.current = Date.now();
-                setBusy(true);
-                setActive(better[0].index);
-                return;
-              }
-            }
+            // Keep this source selected; external quality upgrades are probed after playback starts.
           }
           }
         }
@@ -1098,6 +1154,63 @@ export default function App() {
       v.onerror = null;
     };
   }, [active, source?.url, videoKey, transitionSource, autoplay]);
+
+  // Once playback is stable, verify higher-quality sources off-screen. The current
+  // video remains untouched until a candidate has actually started playing.
+  useEffect(() => {
+    if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source) return;
+    if (upgradeProbeInFlight.current) return;
+
+    const currentRank = qualityRank(source.quality);
+    const targetLang = activeLanguageRef.current || source.languageCode || 'en';
+    const candidates = sources
+      .map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
+      .filter(x =>
+        x.index !== active &&
+        x.rank > currentRank &&
+        !failed.current.has(x.item.id) &&
+        !downgraded.current.has(x.item.id) &&
+        !upgradeAttempted.current.has(x.item.id) &&
+        sourceMatchesLanguage(x.item, targetLang)
+      )
+      .sort((a, b) => a.rank - b.rank);
+
+    if (!candidates.length) return;
+    let cancelled = false;
+    upgradeProbeInFlight.current = true;
+
+    (async () => {
+      try {
+        for (const candidate of candidates) {
+          if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
+          upgradeAttempted.current.add(candidate.item.id);
+          const result = await probeSourceInBackground(candidate.item, 12000);
+          if (cancelled) break;
+          if (!result.playable) continue;
+
+          const liveVideo = video.current;
+          if (
+            liveVideo &&
+            qualityModeRef.current === 'auto' &&
+            sources[active]?.id === source.id &&
+            playing
+          ) {
+            sourceSwitchPosition.current = liveVideo.currentTime || 0;
+            lastAdaptiveSwitch.current = Date.now();
+            setBusy(true);
+            setActive(candidate.index);
+            break;
+          }
+        }
+      } finally {
+        upgradeProbeInFlight.current = false;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [started, busy, playing, active, source, sources]);
 
   // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
   useEffect(() => {
@@ -1755,6 +1868,7 @@ export default function App() {
 
     if (value.startsWith('hls:')) {
       qualityModeRef.current = 'manual';
+      manualSourceSelectionPending.current = true;
       setQuality(value);
       const lvlIndex = Number(value.slice(4));
       if (hls.current) {
