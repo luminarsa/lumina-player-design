@@ -56,8 +56,12 @@ Use the TMDB **API Read Access Token** as a Bearer token. The player uses it for
 
 ## Playback and TV progression
 
-- Movie endpoint: `/api/sources/movie/{tmdb_id}`
-- TV endpoint: `/api/sources/tv/{tmdb_id}/{season}/{episode}`
+- Movie catalogue fallback: `GET /api/sources/movie/{tmdb_id}`
+- TV catalogue fallback: `GET /api/sources/tv/{tmdb_id}/{season}/{episode}`
+- Movie incremental stream: `WS /api/sources/movie/{tmdb_id}/events`
+- TV incremental stream: `WS /api/sources/tv/{tmdb_id}/{season}/{episode}/events`
+
+The player now connects to the MSA WebSocket first and adds each normalized resolver result as it arrives. English-first startup ordering and the existing quality tiers are retained while sources are still arriving. If the WebSocket cannot connect, reports a stream error before any usable source arrives, or completes without sources, the player falls back to the existing HTTP catalogue endpoints. The old HTTP API remains supported.
 - When a TV episode has 45 seconds remaining, a Next Episode prompt appears for 15 seconds. Its accent-colored fill indicates the prompt countdown. Choosing it immediately loads the next episode; if it is dismissed or times out, the player automatically loads the next episode when the current episode ends.
 - The next episode is discovered from TMDB. If the current episode is the season finale, the player selects the first episode of the next available regular season. Specials (season 0) are skipped.
 - Failed candidates are silently skipped in aggregator order. English-capable candidates are prioritized.
