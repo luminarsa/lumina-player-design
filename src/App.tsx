@@ -1593,7 +1593,9 @@ export default function App() {
           lowBufferSamples.current = 0;
           const engine = hls.current;
           if (engine && engine.levels.length > 1) {
-            const current = engine.currentLevel >= 0 ? engine.currentLevel : engine.loadLevel;
+            const current = engine.currentLevel >= 0
+              ? engine.currentLevel
+              : engine.loadLevel >= 0 ? engine.loadLevel : engine.nextAutoLevel;
             if (current > 0) {
               engine.currentLevel = current - 1;
               lastAdaptiveSwitch.current = now;
