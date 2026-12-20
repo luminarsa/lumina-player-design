@@ -118,10 +118,24 @@ function applyHlsRequestHeaders(xhr: XMLHttpRequest, headers?: Record<string, st
 }
 
 
-type SourceProbeResult = { playable: boolean; width: number; height: number };
+type SourceProbeResult = {
+  playable: boolean;
+  width: number;
+  height: number;
+  format: 'hls' | 'mp4' | 'other';
+  videoCodec: string;
+  audioCodec: string;
+  bufferAhead: number;
+};
 
-// Probe a candidate on a detached video element so the active playback is never touched.
-function probeSourceInBackground(source: StreamSource, timeoutMs = 12000): Promise<SourceProbeResult> {
+// Validate a replacement independently at the *current* playhead. A URL,
+// manifest response, or one decoded frame is not enough: require sustained
+// playback and a small forward buffer before allowing a source transition.
+function probeSourceInBackground(
+  source: StreamSource,
+  position = 0,
+  timeoutMs = 10000
+): Promise<SourceProbeResult> {
   return new Promise(resolve => {
     const probe = document.createElement('video');
     probe.muted = true;
@@ -129,69 +143,131 @@ function probeSourceInBackground(source: StreamSource, timeoutMs = 12000): Promi
     probe.playsInline = true;
     probe.preload = 'auto';
     probe.style.position = 'fixed';
-    probe.style.width = '1px';
-    probe.style.height = '1px';
+    probe.style.width = '2px';
+    probe.style.height = '2px';
     probe.style.opacity = '0';
     probe.style.pointerEvents = 'none';
+    probe.style.left = '-10000px';
     document.body.appendChild(probe);
 
+    const format: SourceProbeResult['format'] =
+      isHlsUrl(source.url, source.mimeType, source.sourceType) ? 'hls' :
+      isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
     let settled = false;
     let engine: Hls | null = null;
+    let videoCodec = '';
+    let audioCodec = '';
+    let stableTimer: number | null = null;
+    let targetSeeked = false;
+
+    const getBufferAhead = () => {
+      for (let i = 0; i < probe.buffered.length; i++) {
+        if (position >= probe.buffered.start(i) - 0.25 && position <= probe.buffered.end(i)) {
+          return Math.max(0, probe.buffered.end(i) - probe.currentTime);
+        }
+      }
+      return 0;
+    };
+
     const finish = (playable: boolean) => {
       if (settled) return;
       settled = true;
-      window.clearTimeout(timer);
+      window.clearTimeout(timeout);
+      if (stableTimer !== null) window.clearTimeout(stableTimer);
       probe.removeEventListener('playing', onPlaying);
       probe.removeEventListener('error', onError);
+      probe.removeEventListener('seeked', onSeeked);
+      probe.removeEventListener('loadedmetadata', onMetadata);
       engine?.destroy();
       engine = null;
+      const result = {
+        playable,
+        width: probe.videoWidth || 0,
+        height: probe.videoHeight || 0,
+        format,
+        videoCodec,
+        audioCodec,
+        bufferAhead: getBufferAhead(),
+      };
       probe.pause();
       probe.removeAttribute('src');
       probe.replaceChildren();
       probe.load();
       probe.remove();
-      resolve({ playable, width: probe.videoWidth || 0, height: probe.videoHeight || 0 });
+      resolve(result);
     };
-    const onPlaying = () => {
-      if (probe.videoWidth > 0 && probe.videoHeight > 0) finish(true);
-    };
+
     const onError = () => finish(false);
-    const timer = window.setTimeout(() => finish(false), timeoutMs);
-
-    probe.addEventListener('playing', onPlaying);
-    probe.addEventListener('error', onError);
-
-    const play = () => {
-      void probe.play().catch(() => finish(false));
+    const onSeeked = () => {
+      targetSeeked = true;
+      if (probe.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) void probe.play().catch(() => finish(false));
     };
-
-    if (isHlsUrl(source.url, source.mimeType, source.sourceType) && Hls.isSupported()) {
-      engine = new Hls({
-        enableWorker: true,
-        capLevelToPlayerSize: false,
-        startLevel: -1,
-        manifestLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 10000,
-        xhrSetup: (xhr: XMLHttpRequest) => applyHlsRequestHeaders(xhr, source.headers),
-      });
-      engine.attachMedia(probe);
-      engine.on(Hls.Events.MEDIA_ATTACHED, () => {
-        engine?.loadSource(source.url);
-      });
-      engine.on(Hls.Events.MANIFEST_PARSED, play);
-      engine.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) finish(false);
-      });
-    } else {
-      if (isHlsUrl(source.url, source.mimeType, source.sourceType)) {
-        if (!probe.canPlayType('application/vnd.apple.mpegurl')) {
+    const onMetadata = () => {
+      if (!Number.isFinite(probe.duration) || probe.duration <= 0) return;
+      const target = Math.min(Math.max(0, position), Math.max(0, probe.duration - 0.5));
+      if (target > 1 && Math.abs(probe.currentTime - target) > 1) {
+        try {
+          probe.currentTime = target;
+          return;
+        } catch {
+          // If the candidate cannot seek to the live playhead, it is not a safe upgrade.
           finish(false);
           return;
         }
       }
+      targetSeeked = true;
+      void probe.play().catch(() => finish(false));
+    };
+    const onPlaying = () => {
+      if (probe.videoWidth <= 0 || probe.videoHeight <= 0 || !targetSeeked) return;
+      if (stableTimer !== null) return;
+      // A short sustained-play window filters out manifests that open but cannot
+      // deliver the next media segment at the current playback position.
+      stableTimer = window.setTimeout(() => {
+        const ahead = getBufferAhead();
+        finish(
+          !probe.error &&
+          probe.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+          probe.videoWidth > 0 &&
+          probe.videoHeight > 0 &&
+          (ahead >= 0.75 || probe.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA)
+        );
+      }, 1600);
+    };
+    const timeout = window.setTimeout(() => finish(false), timeoutMs);
+
+    probe.addEventListener('playing', onPlaying);
+    probe.addEventListener('error', onError);
+    probe.addEventListener('seeked', onSeeked);
+    probe.addEventListener('loadedmetadata', onMetadata);
+
+    if (format === 'hls' && Hls.isSupported()) {
+      engine = new Hls({
+        enableWorker: true,
+        capLevelToPlayerSize: false,
+        startLevel: -1,
+        manifestLoadingTimeOut: 6000,
+        fragLoadingTimeOut: 7000,
+        xhrSetup: (xhr: XMLHttpRequest) => applyHlsRequestHeaders(xhr, source.headers),
+      });
+      engine.on(Hls.Events.MANIFEST_PARSED, () => {
+        const level = engine?.levels?.find(item => item.videoCodec || item.audioCodec);
+        videoCodec = String(level?.videoCodec || '').toLowerCase();
+        audioCodec = String(level?.audioCodec || '').toLowerCase();
+        if (position > 1) engine?.startLoad(position);
+      });
+      engine.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) finish(false);
+      });
+      engine.attachMedia(probe);
+      engine.on(Hls.Events.MEDIA_ATTACHED, () => engine?.loadSource(source.url));
+    } else {
+      if (format === 'hls' && !probe.canPlayType('application/vnd.apple.mpegurl')) {
+        finish(false);
+        return;
+      }
       probe.src = source.url;
       probe.load();
-      play();
     }
   });
 }
@@ -1052,13 +1128,21 @@ export default function App() {
 
       if (sourceSwitchPosition.current !== null && !restoredPosition && Number.isFinite(v.duration) && v.duration > 0) {
         try {
-          v.currentTime = Math.min(sourceSwitchPosition.current, Math.max(0, v.duration - 0.25));
+          const target = Math.min(sourceSwitchPosition.current, Math.max(0, v.duration - 0.5));
           sourceSwitchPosition.current = null;
           restoredPosition = true;
+          if (Math.abs(v.currentTime - target) > 0.75) {
+            v.currentTime = target;
+            // Do not resume at the beginning while the replacement seeks to the
+            // saved playhead. The seeked event re-enters ready() below.
+            if (v.seeking) return;
+          }
         } catch {
-          // Ignore seek errors before seekable range settles
+          // If seeking is not available yet, keep the source and let the browser recover.
+          restoredPosition = false;
         }
       }
+      if (v.seeking) return;
 
       // Start as soon as the browser has decoded video and has future data.
       // Do not wait for a multi-second buffer target before beginning playback.
@@ -1095,7 +1179,7 @@ export default function App() {
     v.addEventListener('loadeddata', updateResolution);
     v.addEventListener('resize', updateResolution);
     v.addEventListener('playing', updateResolution);
-    v.addEventListener('canplay', ready);
+    v.addEventListener('seeked', ready);\n    v.addEventListener('canplay', ready);
     v.addEventListener('canplaythrough', ready);
     v.addEventListener('progress', ready);
 
@@ -1302,7 +1386,7 @@ export default function App() {
       window.clearTimeout(startupTimeout);
       hls.current?.destroy();
       hls.current = null;
-      v.removeEventListener('canplay', ready);
+      v.removeEventListener('seeked', ready);\n      v.removeEventListener('canplay', ready);
       v.removeEventListener('canplaythrough', ready);
       v.removeEventListener('progress', ready);
       v.removeEventListener('loadedmetadata', updateResolution);
@@ -1321,26 +1405,37 @@ export default function App() {
 
     const currentRank = qualityRank(source.quality);
     const targetLang = activeLanguageRef.current || source.languageCode || 'en';
-    const needsEnglishPromotion = !sourceMatchesLanguage(source, 'en');
+    const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
+      ? 'hls'
+      : isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
+    const currentLevel = hls.current?.levels?.[
+      hls.current.currentLevel >= 0 ? hls.current.currentLevel : hls.current.loadLevel
+    ];
+    const currentVideoCodec = String(currentLevel?.videoCodec || '').toLowerCase();
+    const currentAudioCodec = String(currentLevel?.audioCodec || '').toLowerCase();
     const candidates = sources
-      .map((item, index) => ({
-        item,
-        index,
-        rank: qualityRank(item.quality),
-        englishPromotion: needsEnglishPromotion && sourceMatchesLanguage(item, 'en'),
-      }))
+      .map((item, index) => {
+        const format = isHlsUrl(item.url, item.mimeType, item.sourceType)
+          ? 'hls'
+          : isMp4Url(item.url, item.mimeType, item.sourceType) ? 'mp4' : 'other';
+        const sameFormat = format === currentFormat;
+        const declaredCodec = String(item.mimeType || '').toLowerCase();
+        const sameCodec = !!currentVideoCodec &&
+          declaredCodec.includes(currentVideoCodec) &&
+          (!currentAudioCodec || declaredCodec.includes(currentAudioCodec));
+        return { item, index, rank: qualityRank(item.quality), format, sameFormat, sameCodec };
+      })
       .filter(x =>
         x.index !== active &&
-        (x.englishPromotion || (
-          x.rank > currentRank &&
-          sourceMatchesLanguage(x.item, targetLang)
-        )) &&
+        x.rank > currentRank &&
+        sourceMatchesLanguage(x.item, targetLang) &&
         !failed.current.has(x.item.id) &&
         !downgraded.current.has(x.item.id) &&
         !upgradeAttempted.current.has(x.item.id)
       )
       .sort((a, b) =>
-        Number(b.englishPromotion) - Number(a.englishPromotion) ||
+        Number(b.sameFormat) - Number(a.sameFormat) ||
+        Number(b.sameCodec) - Number(a.sameCodec) ||
         a.rank - b.rank
       );
 
@@ -1353,7 +1448,7 @@ export default function App() {
         for (const candidate of candidates) {
           if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
           upgradeAttempted.current.add(candidate.item.id);
-          const result = await probeSourceInBackground(candidate.item, 12000);
+          const livePosition = video.current?.currentTime || 0;\n          const result = await probeSourceInBackground(candidate.item, livePosition, 10000);
           if (cancelled) break;
           if (!result.playable) continue;
 
@@ -1364,9 +1459,10 @@ export default function App() {
             sources[active]?.id === source.id &&
             playing
           ) {
+            // Keep the user's current audio language. Language changes are explicit;
+            // automatic quality upgrades only consider that same language.
             sourceSwitchPosition.current = liveVideo.currentTime || 0;
             lastAdaptiveSwitch.current = Date.now();
-            activeLanguageRef.current = candidate.item.languageCode || 'en';
             // Candidate was already proven playable in the background. Keep the
             // playback UI out of its loading state during an automatic quality step.
             backgroundQualitySwitchRef.current = true;
