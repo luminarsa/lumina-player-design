@@ -297,3 +297,24 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
 
   return { streams, subtitles };
 }
+
+
+export function normalizeResolverResult(
+  result: any,
+  provider: string,
+  sequence: number,
+  base: string
+): { streams: StreamSource[]; subtitles: SubtitleTrack[] } {
+  const normalized = normalizePayload(
+    { status: 'partial', results: result && typeof result === 'object' ? [result] : [] },
+    base
+  );
+  return {
+    streams: normalized.streams.map((stream, index) => ({
+      ...stream,
+      id: `${provider}-${sequence}-${index}-${stream.id}`,
+      resolverId: stream.resolverId || provider,
+    })),
+    subtitles: normalized.subtitles,
+  };
+}
