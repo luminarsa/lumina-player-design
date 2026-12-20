@@ -81,6 +81,16 @@ export class DualDeckPlaybackEngine {
     return this.decks[this.activeId].source;
   }
 
+  get activeHls(): Hls | null {
+    return this.decks[this.activeId].hls;
+  }
+
+  setActiveHls(hls: Hls | null, source?: StreamSource | null): void {
+    const deck = this.decks[this.activeId];
+    deck.hls = hls;
+    if (source !== undefined) deck.source = source;
+  }
+
   get standbySource(): StreamSource | null {
     return this.decks[this.other(this.activeId)].source;
   }
@@ -328,6 +338,7 @@ export class DualDeckPlaybackEngine {
     const nextVideo = next.video;
     const desiredVolume = previousVideo.volume;
     const wasMuted = previousVideo.muted;
+    const desiredRate = previousVideo.playbackRate;
 
     // Start muted first, then transfer audible ownership after play() succeeds.
     nextVideo.muted = true;
@@ -339,8 +350,8 @@ export class DualDeckPlaybackEngine {
     }
 
     nextVideo.muted = wasMuted;
+    nextVideo.playbackRate = desiredRate;
     previousVideo.muted = true;
-    previousVideo.pause();
     this.activeId = nextId;
     return nextVideo;
   }
