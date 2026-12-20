@@ -611,12 +611,13 @@ export default function App() {
         }
       }
 
-      const ordered = playbackStartedRef.current
+      const preserveCurrentOrder = playbackStartedRef.current || qualityModeRef.current === 'manual';
+      const ordered = preserveCurrentOrder
         ? [...accumulatedSources]
         : orderSources(accumulatedSources);
       setSources(ordered);
 
-      if (!playbackStartedRef.current && ordered.length) {
+      if (!preserveCurrentOrder && ordered.length) {
         const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
         const initialIndex = englishIndex >= 0 ? englishIndex : 0;
         activeLanguageRef.current = englishIndex >= 0
