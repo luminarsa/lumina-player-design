@@ -544,7 +544,7 @@ export default function App() {
   // catalogue remains a fallback for deployments where WebSockets are unavailable.
   useEffect(() => {
     if (!id) {
-      if (!/^tt\\d+$/i.test(requestedId) || !tmdbToken) {
+      if (!/^tt\d+$/i.test(requestedId) || !tmdbToken) {
         setBusy(false);
         setErrorMessage(
           !requestedId
