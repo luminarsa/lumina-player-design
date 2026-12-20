@@ -269,6 +269,7 @@ export default function App() {
   const activeLanguageRef = useRef<string>('en');
   const manualSourceSelectionPending = useRef(false);
   const upgradeProbeInFlight = useRef(false);
+  const backgroundQualitySwitchRef = useRef(false);
   const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
@@ -582,6 +583,7 @@ export default function App() {
     let accumulatedSubtitles: SubtitleTrack[] = [];
     let subtitleSelectionInitialized = false;
     let startupSelectionLocked = false;
+    let startupSelectedSourceId: string | null = null;
     let startupSelectionTimer: number | null = null;
 
     const startupTier = (value: unknown) => {
@@ -614,6 +616,7 @@ export default function App() {
       accumulatedSources = ordered;
       const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
       const initialIndex = englishIndex >= 0 ? englishIndex : 0;
+      startupSelectedSourceId = ordered[initialIndex]?.id || null;
       activeLanguageRef.current = englishIndex >= 0
         ? 'en'
         : (ordered[initialIndex].languageCode || 'en');
@@ -636,8 +639,33 @@ export default function App() {
       }
 
       if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
-        // Once startup is committed, append new candidates without re-sorting the
-        // active index. This prevents every arriving resolver from restarting playback.
+        // Keep the chosen source stable as more resolver events arrive. Before the
+        // first frame only, allow one meaningful promotion: non-English -> English,
+        // or outside the target tier -> English 1080p-1440p.
+        if (!playbackStartedRef.current && qualityModeRef.current === 'auto') {
+          const current = accumulatedSources.find(item => item.id === startupSelectedSourceId);
+          const ordered = orderSources(accumulatedSources);
+          const preferred = ordered[0];
+          const promoteLanguage = !!current && !!preferred &&
+            !sourceMatchesLanguage(current, 'en') && sourceMatchesLanguage(preferred, 'en');
+          const promoteMiddleGround = !!current && !!preferred &&
+            sourceMatchesLanguage(current, 'en') &&
+            sourceMatchesLanguage(preferred, 'en') &&
+            !(qualityRank(current.quality) >= 1080 && qualityRank(current.quality) <= 1440) &&
+            qualityRank(preferred.quality) >= 1080 && qualityRank(preferred.quality) <= 1440;
+          if (preferred && (promoteLanguage || promoteMiddleGround)) {
+            accumulatedSources = ordered;
+            startupSelectedSourceId = preferred.id;
+            activeLanguageRef.current = 'en';
+            setSources(ordered);
+            setActive(0);
+            setBusy(false);
+            setErrorMessage('');
+            return;
+          }
+        }
+        // Append without re-sorting the active index. This prevents every arriving
+        // resolver from restarting playback.
         setSources([...accumulatedSources]);
         return;
       }
@@ -897,6 +925,8 @@ export default function App() {
     const v = video.current;
     if (!v || !source) return;
 
+    const backgroundQualitySwitch = backgroundQualitySwitchRef.current;
+    backgroundQualitySwitchRef.current = false;
     if (qualityModeRef.current === 'manual') {
       setQuality(prev => (prev.startsWith('hls:') ? prev : 'source:' + source.id));
     } else {
@@ -911,7 +941,7 @@ export default function App() {
     stallCount.current = 0;
     setHlsAudioTracks([]);
     setPlaybackResolution(`Connecting (${formatQualityLabel(source.quality)}) · ${source.serverName}`);
-    setBusy(true);
+    setBusy(!backgroundQualitySwitch);
     setErrorMessage('');
 
     const corsBlocked = corsBlockedUrls.current.has(source.url);
@@ -1338,6 +1368,7 @@ export default function App() {
             lastAdaptiveSwitch.current = Date.now();
             // Candidate was already proven playable in the background. Keep the
             // playback UI out of its loading state during an automatic quality step.
+            backgroundQualitySwitchRef.current = true;
             setBusy(false);
             setActive(candidate.index);
             break;
