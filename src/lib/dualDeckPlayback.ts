@@ -115,13 +115,15 @@ export class DualDeckPlaybackEngine {
     deck.probe = null;
   }
 
-  private attachSource(deck: DeckState, source: StreamSource): void {
+  private attachSource(deck: DeckState, source: StreamSource, standby = true): void {
     const video = deck.video;
     deck.source = source;
     deck.prepared = false;
     deck.probe = null;
-    video.muted = true;
-    video.volume = 0;
+    if (standby) {
+      video.muted = true;
+      video.volume = 0;
+    }
     video.preload = 'auto';
 
     const format = this.formatOf(source);
@@ -165,6 +167,36 @@ export class DualDeckPlaybackEngine {
 
   private deckId(deck: DeckState): PlaybackDeckId {
     return deck === this.decks[0] ? 0 : 1;
+  }
+
+  /**
+   * Configure the currently active deck for initial playback. This is the
+   * startup path; standby preparation is reserved for later candidates.
+   */
+  loadActive(source: StreamSource, position = 0): HTMLVideoElement {
+    if (this.disposed) throw new Error('Playback engine has been disposed');
+    const deck = this.decks[this.activeId];
+    this.clearDeck(deck);
+    const video = deck.video;
+    const wasMuted = video.muted;
+    const volume = video.volume;
+    this.attachSource(deck, source, false);
+    video.muted = wasMuted;
+    video.volume = volume;
+
+    if (position > 0) {
+      const restore = () => {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        const target = Math.min(position, Math.max(0, video.duration - 0.25));
+        if (Math.abs(video.currentTime - target) > 0.75) {
+          try { video.currentTime = target; } catch { /* The host can retry on seekable. */ }
+        }
+        video.removeEventListener('loadedmetadata', restore);
+      };
+      video.addEventListener('loadedmetadata', restore);
+      video.addEventListener('durationchange', restore);
+    }
+    return video;
   }
 
   /**
