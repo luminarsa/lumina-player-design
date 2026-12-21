@@ -868,3 +868,10 @@ input[type=range]{accent-color:var(--accent)}
   .loading-copy{max-width:100%}
   .loading-copy p{-webkit-line-clamp:4}
 }
+
+
+/* Actions shown when the requested title has no playable Lumina source. */
+.unavailable-actions{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;pointer-events:auto}
+.unavailable-actions button{min-width:124px;min-height:46px;padding:12px 20px;border:1px solid #ffffff55;border-radius:8px;background:#ffffff12;color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.unavailable-actions .unavailable-retry{background:#f4f4f4;color:#111;border-color:#f4f4f4}
+.unavailable-actions button:hover,.unavailable-actions button:focus-visible{filter:brightness(1.12);outline:2px solid #fff;outline-offset:3px}
