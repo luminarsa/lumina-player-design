@@ -70,7 +70,8 @@ export async function loadWithShaka(
     if (declaredLanguages.length && !declaredLanguages.includes('en')) {
       throw new Error('This source does not expose an English audio track');
     }
-    if (declaredLanguages.includes('en')) player.selectAudioLanguage('en');
+    // preferredAudioLanguage is configured before load so Shaka chooses English
+    // during variant selection without forcing a specific video rendition.
     return player;
   } catch (error) {
     await player.destroy();
