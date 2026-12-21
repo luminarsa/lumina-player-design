@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle, LogOut, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { AudioLines, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
 import { qualityRank, formatQualityLabel } from './lib/quality';
-import type { StreamSource } from './types';
+import type { StreamSource, SubtitleTrack } from './types';
+import PausedExperience from './PausedExperience';
 
 const query = new URLSearchParams(window.location.search);
 const parts = window.location.pathname.split('/').filter(Boolean);
@@ -15,6 +16,7 @@ const episode = Number(parts[3] || query.get('episode') || 1);
 const api = (query.get('api') || import.meta.env.VITE_SOURCE_API_URL || 'https://media-source-aggregator-1.onrender.com').replace(/\/+$/, '');
 const title = query.get('title') || 'Lumina Player';
 const parentOrigin = import.meta.env.VITE_PARENT_SITE_URL?.replace(/\/+$/, '') || '*';
+const tmdbToken = import.meta.env.VITE_TMDB_API_READ_ACCESS_TOKEN || '';
 
 function isMkv(source: StreamSource) {
   return /matroska|mkv/i.test([source.sourceType, source.mimeType, source.url].join(' '));
@@ -76,6 +78,138 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [controls, setControls] = useState(true);
   const [volume, setVolume] = useState(1);
+  const [sources, setSources] = useState<StreamSource[]>([]);
+  const [subtitles] = useState<SubtitleTrack[]>([]);
+  const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
+  const [overlayMounted, setOverlayMounted] = useState(false);
+  const [meta, setMeta] = useState<{ overview: string; poster: string; backdrop: string; year: string; genre: string; rating: string; cast: string[]; episodeTitle: string; episodeOverview: string; numberOfSeasons?: number; numberOfEpisodes?: number }>({
+    overview: '', poster: '', backdrop: '', year: '', genre: '', rating: '', cast: [], episodeTitle: '', episodeOverview: '',
+  });
+  const [nextEpisode, setNextEpisode] = useState<{ season: number; episode: number; name?: string } | null>(null);
+  const [nextVisible, setNextVisible] = useState(false);
+  const [nextSeconds, setNextSeconds] = useState(15);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsTimer = useRef<number | null>(null);
+
+
+
+  const brand = query.get('brand') || query.get('logo') || 'LUMINA';
+  const brandMark = query.get('mark') || (brand === 'Disney' ? 'D' : brand.slice(0, 1));
+  const accentColor = (query.get('color') || 'ffffff').replace('#', '');
+  const accentCss = '#' + (/^[0-9a-f]{3,8}$/i.test(accentColor) ? accentColor : 'ffffff');
+  const activeSourceIndex = selected ? Math.max(0, sources.findIndex(item => item.id === selected.id)) : 0;
+
+  useEffect(() => {
+    if (!tmdbId || !/^\\d+$/.test(tmdbId) || !tmdbToken) return;
+    const controller = new AbortController();
+    const headers = { Authorization: 'Bearer ' + tmdbToken, accept: 'application/json' };
+    void (async () => {
+      try {
+        const endpoint = mediaType === 'tv' ? `https://api.themoviedb.org/3/tv/${tmdbId}` : `https://api.themoviedb.org/3/movie/${tmdbId}`;
+        const response = await fetch(endpoint + '?append_to_response=credits', { headers, signal: controller.signal });
+        if (!response.ok) return;
+        const data = await response.json();
+        const episodeData = mediaType === 'tv'
+          ? await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}/episode/${episode}`, { headers, signal: controller.signal }).then(r => r.ok ? r.json() : null).catch(() => null)
+          : null;
+        setMeta({
+          overview: data.overview || '',
+          poster: data.poster_path ? 'https://image.tmdb.org/t/p/w780' + data.poster_path : '',
+          backdrop: data.backdrop_path ? 'https://image.tmdb.org/t/p/original' + data.backdrop_path : '',
+          year: String((data.release_date || data.first_air_date || '').slice(0, 4)),
+          genre: (data.genres || []).slice(0, 3).map((item: any) => item.name).join(' · '),
+          rating: data.vote_average ? Number(data.vote_average).toFixed(1) : '',
+          cast: (data.credits?.cast || []).slice(0, 8).map((person: any) => person.name).filter(Boolean),
+          episodeTitle: episodeData?.name || '',
+          episodeOverview: episodeData?.overview || '',
+          numberOfSeasons: data.number_of_seasons,
+          numberOfEpisodes: data.number_of_episodes,
+        });
+      } catch { /* metadata is optional */ }
+    })();
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (mediaType !== 'tv' || !tmdbId || !/^\\d+$/.test(tmdbId) || !tmdbToken) return;
+    const controller = new AbortController();
+    const headers = { Authorization: 'Bearer ' + tmdbToken, accept: 'application/json' };
+    void (async () => {
+      try {
+        const response = await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}`, { headers, signal: controller.signal });
+        if (!response.ok) return;
+        const data = await response.json();
+        const episodes = data.episodes || [];
+        const index = episodes.findIndex((item: any) => item.episode_number === episode);
+        const next = episodes[index + 1];
+        if (next) setNextEpisode({ season, episode: next.episode_number, name: next.name });
+        else if (season < (meta.numberOfSeasons || 0)) {
+          const responseNext = await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season + 1}`, { headers, signal: controller.signal });
+          if (responseNext.ok) {
+            const nextSeason = await responseNext.json();
+            const first = (nextSeason.episodes || [])[0];
+            setNextEpisode(first ? { season: season + 1, episode: first.episode_number, name: first.name } : null);
+          }
+        } else setNextEpisode(null);
+      } catch { /* optional next episode data */ }
+    })();
+    return () => controller.abort();
+  }, [season, episode, meta.numberOfSeasons]);
+
+  const advanceEpisode = () => {
+    if (!nextEpisode) return;
+    const url = new URL(window.location.href);
+    if (url.pathname.split('/').filter(Boolean).length >= 4) url.pathname = `/tv/${tmdbId}/${nextEpisode.season}/${nextEpisode.episode}`;
+    else {
+      url.searchParams.set('type', 'tv');
+      url.searchParams.set('id', tmdbId);
+      url.searchParams.set('season', String(nextEpisode.season));
+      url.searchParams.set('episode', String(nextEpisode.episode));
+    }
+    window.location.assign(url.toString());
+  };
+
+  useEffect(() => {
+    if (!nextVisible || !nextEpisode) return;
+    if (nextSeconds <= 0) { advanceEpisode(); return; }
+    const timer = window.setTimeout(() => setNextSeconds(value => value - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextVisible, nextSeconds, nextEpisode]);
+
+  const revealControls = () => {
+    setControlsVisible(true);
+    if (controlsTimer.current !== null) window.clearTimeout(controlsTimer.current);
+    controlsTimer.current = window.setTimeout(() => {
+      if (!videoRef.current?.paused) setControlsVisible(false);
+    }, 4000);
+  };
+  useEffect(() => () => { if (controlsTimer.current !== null) window.clearTimeout(controlsTimer.current); }, []);
+
+  const selectSource = async (source: StreamSource) => {
+    const video = videoRef.current;
+    if (!video) return;
+    setSelected(source);
+    setQuality(source.quality || 'Unknown');
+    setBusy(true);
+    const oldPlayer = shakaRef.current;
+    shakaRef.current = null;
+    if (oldPlayer) { try { await oldPlayer.destroy(); } catch { /* continue */ } }
+    video.pause();
+    video.removeAttribute('src');
+    video.replaceChildren();
+    video.load();
+    try {
+      if (isHls(source) || isDash(source)) {
+        shakaRef.current = await loadWithShaka(video, source, (message, fatal = true) => { if (fatal) setError('Playback error: ' + message); });
+      } else { video.src = source.url; video.load(); }
+      try { await video.play(); setAutoplayBlocked(false); }
+      catch { video.muted = true; try { await video.play(); setAutoplayBlocked(false); } catch { setAutoplayBlocked(true); } }
+      setBusy(false); setError('');
+    } catch (reason) {
+      setBusy(false);
+      setError('Could not load selected source: ' + (reason instanceof Error ? reason.message : String(reason)));
+    }
+  };
 
   useEffect(() => {
     const video = videoRef.current;
@@ -139,6 +273,7 @@ export default function App() {
         .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality))
         .map(source => [`${source.url}| ${source.proxyUrl || ''}`, source])).values()];
       candidateQueue = candidates;
+      setSources(candidates);
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
@@ -257,6 +392,7 @@ export default function App() {
             api
           );
           sourceList = [...sourceList, ...normalized.streams];
+          setSources(sourceList);
           const supported = sourceList.filter(isSupportedTestFormat);
           setReturnedSourceCount(sourceList.length);
           setSourceCount(supported.length);
@@ -319,31 +455,85 @@ export default function App() {
     ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0')
     : '0:00';
 
+
+  const handlePlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      setOverlayMounted(false);
+      void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
+    } else { video.pause(); setOverlayMounted(true); }
+  };
+  const handleEpisodeSelection = (item: { season_number: number; episode_number: number }) => {
+    const url = new URL(window.location.href);
+    if (url.pathname.split('/').filter(Boolean).length >= 4) url.pathname = `/tv/${tmdbId}/${item.season_number}/${item.episode_number}`;
+    else {
+      url.searchParams.set('type', 'tv'); url.searchParams.set('id', tmdbId);
+      url.searchParams.set('season', String(item.season_number)); url.searchParams.set('episode', String(item.episode_number));
+    }
+    window.location.assign(url.toString());
+  };
+  const fmt = (value: number) => Number.isFinite(value)
+    ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0') : '0:00';
+
   return (
-    <main className="player-shell" onPointerMove={() => setControls(true)}>
-      <video
-        ref={videoRef}
-        className="video video-active"
-        playsInline
-        autoPlay
-        preload="auto"
-        onPlaying={() => { setBusy(false); setPlaying(true); setError(''); }}
+    <main className="player-shell" style={{ '--accent': accentCss } as React.CSSProperties & { '--accent': string }} onPointerMove={revealControls}>
+      <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
+        onPlaying={() => { setBusy(false); setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false); }}
         onPause={() => setPlaying(false)}
         onTimeUpdate={event => setClock(event.currentTarget.currentTime || 0)}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
-        onClick={toggle}
+        onEnded={() => { setPlaying(false); if (mediaType === 'tv' && nextEpisode) { setNextSeconds(15); setNextVisible(true); } }}
+        onClick={handlePlayPause}
       />
-      {!busy && !error && controls && <header className="topbar"><div className="brand">LUMINA</div><div className="media-title">{title}</div></header>}
-      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Finding the best available source…</span><small>{returnedSourceCount} source(s) received · {sourceCount} supported · 6-second selection window</small><small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      <div className={playing && !controlsVisible && !nextVisible ? 'shade shade-clear' : 'shade'} />
+      {!playing && !error && !busy && (
+        <div className="preplay">
+          {meta.poster && <img className="poster" src={meta.poster} alt="" />}
+          <div className="preplay-copy">
+            <span className="eyebrow">{mediaType === 'tv' ? `SEASON ${season} · EPISODE ${episode}` : 'NOW PLAYING'}</span>
+            <h1>{title}{mediaType === 'tv' && meta.episodeTitle && <small>{meta.episodeTitle}</small>}</h1>
+            <p>{mediaType === 'tv' ? meta.episodeOverview || meta.overview : meta.overview || 'Your entertainment is getting ready.'}</p>
+          </div>
+        </div>
+      )}
+      {overlayMounted && !playing && !busy && !error && (
+        <div className="paused-overlay">
+          <PausedExperience type={mediaType} title={title} platform={brand} year={meta.year} genre={meta.genre} rating={meta.rating}
+            seasons={meta.numberOfSeasons} totalEpisodes={meta.numberOfEpisodes} overview={meta.overview} cast={meta.cast}
+            poster={meta.poster} tmdbId={tmdbId} season={season} episode={episode} tmdbToken={tmdbToken}
+            sources={sources} subtitles={subtitles} activeSource={activeSourceIndex} activeSubtitle={-1}
+            quality={quality} playbackResolution={quality} hlsLevels={[]} watchlistAvailable={false}
+            watchlistState="idle" onWatchlist={() => {}} onResume={handlePlayPause}
+            onQuality={value => { const target = sources.find(item => item.quality === value || formatQualityLabel(qualityRank(item.quality)) === value); if (target) void selectSource(target); }}
+            onLanguage={code => { const target = sources.find(item => (item.languageCode || item.language).toLowerCase().startsWith(code.toLowerCase())); if (target) void selectSource(target); }}
+            onSubtitle={() => {}} onEpisode={handleEpisodeSelection}
+          />
+        </div>
+      )}
+      {!busy && !error && controlsVisible && (
+        <header className="topbar"><div className="brand"><span className={brand === 'Disney' ? 'brand-mark disney-mark' : 'brand-mark'}>{brandMark}</span>{brand}</div><div className="media-title">{title}</div></header>
+      )}
+      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Preparing your experience</span><small>{returnedSourceCount} source(s) received · {sourceCount} supported</small><small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
       {error && !busy && <div className="center-state error"><span>{error}</span><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
-      {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={toggle}><Play size={17} /> Play</button></div>}
-      {!busy && !error && <div className={'control-dock ' + (controls ? 'visible' : '')}>
+      {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
+      {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
+      {!busy && activeDockMenu === 'sound' && <div className="menu sound-menu" role="dialog" aria-label="Sound Type"><h3>Sound Type</h3><div className="language-list"><div className="dock-menu-empty">{selected?.language || 'Default stream audio active'}</div></div></div>}
+      {!busy && activeDockMenu === 'audioMode' && <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode"><h3>Audio Mode</h3><div className="language-list"><div className="dock-menu-empty">Browser-managed audio playback</div></div></div>}
+      {!busy && <div className={'control-dock ' + (controlsVisible || activeDockMenu ? 'visible' : '')}>
         <div className="timeline"><span>{fmt(clock)}</span><input aria-label="Seek" type="range" min="0" max={duration || 100} value={Math.min(clock, duration || 100)} onChange={event => { if (videoRef.current) videoRef.current.currentTime = Number(event.target.value); }} /><span>{fmt(duration)}</span></div>
-        <div className="control-row"><div className="control-group">
-          <button aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>{playing ? <Pause /> : <Play />}</button>
-          <button aria-label="Volume down" onClick={() => setVolume(value => Math.max(0, value - 0.1))}><VolumeX /></button>
-          <button aria-label="Volume up" onClick={() => setVolume(value => Math.min(1, value + 0.1))}><Volume2 /></button>
-        </div><div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + formatName(selected) : ''}</span><button aria-label="Exit player" onClick={exit}><LogOut /></button></div></div>
+        <div className="control-row">
+          <div className="control-group">
+            <button aria-label={playing ? 'Pause' : 'Play'} onClick={handlePlayPause}>{playing ? <Pause /> : <Play />}</button>
+            <button aria-label="Volume down" onClick={() => setVolume(value => Math.max(0, +(value - 0.1).toFixed(2)))}><VolumeX /></button>
+            <button aria-label="Sound type" aria-expanded={activeDockMenu === 'sound'} className={activeDockMenu === 'sound' ? 'dock-active' : ''} onClick={() => setActiveDockMenu(value => value === 'sound' ? null : 'sound')}><AudioLines /></button>
+            <button aria-label="Volume up" onClick={() => setVolume(value => Math.min(1, +(value + 0.1).toFixed(2)))}><Volume2 /></button>
+          </div>
+          <div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + formatName(selected) : ''}</span>
+            <button aria-label="Audio mode" aria-expanded={activeDockMenu === 'audioMode'} className="audio-mode-trigger" onClick={() => setActiveDockMenu(value => value === 'audioMode' ? null : 'audioMode')}><SlidersHorizontal /></button>
+            <button aria-label="Exit player" onClick={exit}><LogOut /></button>
+          </div>
+        </div>
       </div>}
     </main>
   );
