@@ -308,14 +308,36 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       return;
     }
 
-    const metadataHeaders =
+    const headerSource =
       variant.request_headers ||
       variant.headers ||
       variant.metadata?.request_headers ||
       variant.metadata?.headers ||
+      details.request_headers ||
+      details.headers ||
       resolver?.request_headers ||
       resolver?.metadata?.request_headers ||
       resolver?.metadata?.headers;
+    const metadataHeaders: Record<string, string> =
+      headerSource && typeof headerSource === 'object' && !Array.isArray(headerSource)
+        ? { ...headerSource }
+        : {};
+    const referer = str(
+      variant.referer || variant.referrer ||
+      variant.metadata?.referer || variant.metadata?.referrer ||
+      details.referer || details.referrer ||
+      resolver?.metadata?.referer || resolver?.metadata?.referrer
+    ).trim();
+    const origin = str(
+      variant.origin || variant.metadata?.origin ||
+      details.origin || resolver?.metadata?.origin
+    ).trim();
+    if (referer && !Object.keys(metadataHeaders).some(name => name.toLowerCase() === 'referer')) {
+      metadataHeaders.Referer = referer;
+    }
+    if (origin && !Object.keys(metadataHeaders).some(name => name.toLowerCase() === 'origin')) {
+      metadataHeaders.Origin = origin;
+    }
     const resolverId = str(resolver?.id || resolver?.resolve_engine || 'source');
 
     streamMap.set(dedupeKey, {
@@ -350,7 +372,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
               : sourceType === 'webm'
                 ? 'video/webm'
                 : declaredMime,
-      headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
+      headers: Object.keys(metadataHeaders).length ? metadataHeaders : undefined
     });
   };
 
