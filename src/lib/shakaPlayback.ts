@@ -1,6 +1,5 @@
 import shaka from 'shaka-player';
 import type { StreamSource } from '../types';
-import { normalizeLanguageCode } from './language';
 
 export type ShakaPlayerInstance = shaka.Player;
 
@@ -48,7 +47,6 @@ export async function loadWithShaka(
   const player = new shaka.Player(video);
   player.configure({
     abr: { enabled: true },
-    preferredAudioLanguage: 'en',
     streaming: {
       bufferingGoal: 12,
       rebufferingGoal: 1,
@@ -63,15 +61,6 @@ export async function loadWithShaka(
 
   try {
     await player.load(source.url);
-    const variants = player.getVariantTracks();
-    const declaredLanguages = [...new Set(
-      variants.map(track => normalizeLanguageCode(track.language)).filter(code => code !== 'und')
-    )];
-    if (declaredLanguages.length && !declaredLanguages.includes('en')) {
-      throw new Error('This source does not expose an English audio track');
-    }
-    // preferredAudioLanguage is configured before load so Shaka chooses English
-    // during variant selection without forcing a specific video rendition.
     return player;
   } catch (error) {
     await player.destroy();
