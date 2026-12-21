@@ -156,8 +156,14 @@ export function selectOptimalHlsAudioTrack(
   const parsed = normalizeHlsAudioTracks(tracks, -1, caps);
   const langTarget = (preferredLang || '').trim().toLowerCase().split('-')[0];
 
-  const candidates = parsed.filter(t => t.supported);
-  const pool = candidates.length ? candidates : parsed;
+  // English is mandatory for Lumina playback. Never silently choose a
+  // non-English or unlabelled track when an English track is unavailable.
+  const languageCandidates = langTarget === 'en'
+    ? parsed.filter(track => track.lang.split('-')[0] === 'en')
+    : parsed.filter(track => track.lang.split('-')[0] === langTarget);
+  if (langTarget && !languageCandidates.length) return -1;
+  const candidates = languageCandidates.filter(track => track.supported);
+  const pool = candidates.length ? candidates : languageCandidates;
 
   const sorted = [...pool].sort((a, b) => {
     const aLangMatch = langTarget && a.lang.split('-')[0] === langTarget ? 1 : 0;
@@ -172,5 +178,5 @@ export function selectOptimalHlsAudioTrack(
     return b.bitrate - a.bitrate;
   });
 
-  return sorted[0]?.index ?? 0;
+  return sorted[0]?.index ?? -1;
 }
