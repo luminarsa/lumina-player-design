@@ -108,6 +108,7 @@ export class AdaptiveAudioDsp {
   private currentProfile: AudioProfileId = 'spatial20';
   private nativeFallback = false;
   private directRouteActive = false;
+  private dspGraphReady = false;
   private destroyed = false;
 
   public attach(video: HTMLVideoElement, profile: AudioProfileId): boolean {
@@ -163,6 +164,7 @@ export class AdaptiveAudioDsp {
       limiter.connect(ctx.destination);
       source.connect(inputGain);
       this.directRouteActive = true;
+      this.dspGraphReady = true;
       this.inputGain = inputGain;
       this.limiter = limiter;
       this.profileGains = {
@@ -194,9 +196,8 @@ export class AdaptiveAudioDsp {
         this.source = source;
         this.nativeFallback = true;
         this.directRouteActive = true;
-        void ctx.resume().then(() => {
-          if (ctx?.state === 'running') this.activateDspRoute();
-        }).catch(() => {});
+        this.dspGraphReady = false;
+        void ctx.resume().catch(() => {});
       } else if (ctx && ctx.state !== 'closed') {
         void ctx.close();
       }
@@ -456,7 +457,7 @@ export class AdaptiveAudioDsp {
   }
 
   private activateDspRoute(): void {
-    if (!this.ctx || !this.source || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.source || !this.dspGraphReady || this.ctx.state !== 'running') return;
     if (this.directRouteActive) {
       try {
         // Only remove the safety route after the enhanced graph can render.
@@ -503,6 +504,7 @@ export class AdaptiveAudioDsp {
     this.video = null;
     this.source = null;
     this.directRouteActive = false;
+    this.dspGraphReady = false;
     this.inputGain = null;
     this.limiter = null;
     this.profileGains = null;
