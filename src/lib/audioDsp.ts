@@ -10,9 +10,9 @@ export interface AudioProfileDefinition {
 export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   {
     id: 'studio',
-    label: 'Studio Pass-Through',
+    label: 'Studio / Flat',
     shortLabel: 'Studio',
-    description: 'Bit-accurate routing with zero EQ alteration',
+    description: 'No added EQ or spatial effects; preserves the decoded source mix.',
   },
   {
     id: 'spatial',
