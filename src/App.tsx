@@ -512,11 +512,15 @@ export default function App() {
       selectedOnce = true;
       activeCandidateIndex = 0;
       const networkCap = estimatedNetworkQualityCap();
+      const englishCandidates = candidates.filter(source => isEnglishCode(source.languageCode || source.language));
+      const preferredPool = englishCandidates.length ? englishCandidates : candidates;
       const best = networkCap
-        ? candidates.find(source => {
+        ? preferredPool.find(source => {
             const rank = qualityRank(source.quality || source.advertisedQuality);
             return rank > 0 && rank <= networkCap;
-          }) || candidates[0]
+          }) || [...preferredPool].sort((a, b) =>
+            qualityRank(a.quality || a.advertisedQuality) - qualityRank(b.quality || b.advertisedQuality)
+          )[0]
         : candidates[0];
       activeCandidateIndex = Math.max(0, candidates.findIndex(source => source.id === best.id));
       activeSourceRef.current = best;
@@ -636,8 +640,7 @@ export default function App() {
         // can trigger the same behavior when the active source exceeds capacity.
         const lower = sourceList.filter(source => isSupportedTestFormat(source) &&
           qualityRank(source.quality || source.advertisedQuality) > 0 &&
-          qualityRank(source.quality || source.advertisedQuality) < currentRank &&
-          (!cap || qualityRank(source.quality || source.advertisedQuality) <= Math.max(cap, currentRank - 1)));
+          qualityRank(source.quality || source.advertisedQuality) < currentRank);
         if (!lower.length) return;
         lower.sort((a, b) =>
           Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)) ||
