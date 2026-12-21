@@ -185,6 +185,8 @@ export default function App() {
 
   const failed = useRef<Set<string>>(new Set());
   const failedUrls = useRef<Set<string>>(new Set());
+  const failoverRetryTimers = useRef<Map<string, number>>(new Map());
+  const failoverRetryCounts = useRef<Map<string, number>>(new Map());
   const downgraded = useRef<Set<string>>(new Set());
   const hasDowngraded = useRef(false);
   const mutedFallback = useRef(false);
@@ -502,9 +504,30 @@ export default function App() {
       const fallbackRanked = ranked;
       const candidate = fallbackRanked[0];
       if (!candidate) {
-        if (reason === 'error') { setBusy(false); setErrorMessage(unavailableMessage()); }
+        if (reason === 'error') {
+          const attempts = failoverRetryCounts.current.get(failedId) || 0;
+          if (attempts < 6) {
+            failoverRetryCounts.current.set(failedId, attempts + 1);
+            setBusy(true);
+            setErrorMessage('');
+            const existingTimer = failoverRetryTimers.current.get(failedId);
+            if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+            const timer = window.setTimeout(() => {
+              failoverRetryTimers.current.delete(failedId);
+              void transitionSourceRef.current(failedId, 'error');
+            }, 4000);
+            failoverRetryTimers.current.set(failedId, timer);
+          } else {
+            setBusy(false);
+            setErrorMessage(unavailableMessage());
+          }
+        }
         return false;
       }
+      const retryTimer = failoverRetryTimers.current.get(failedId);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      failoverRetryTimers.current.delete(failedId);
+      failoverRetryCounts.current.delete(failedId);
 
       if (reason === 'error' && manualSourceSelectionPending.current) {
         manualSourceSelectionPending.current = false;
@@ -817,7 +840,6 @@ export default function App() {
       }
     }, 3000);
 
-    scheduleDiscoveryCheck(10000);
 
     return () => {
       stopped = true;
@@ -1955,7 +1977,7 @@ export default function App() {
       const highestForLang = sources
         .map((s, i) => ({ s, i, rank: qualityRank(s.quality) }))
         .filter(x => sourceMatchesLanguage(x.s, targetLang) && !failed.current.has(x.s.id))
-        .sort((a, b) => Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank)[0]?.i;
+        .sort((a, b) => b.rank - a.rank || Number(b.s.urlKind === 'direct') - Number(a.s.urlKind === 'direct'))[0]?.i;
 
       if (highestForLang !== undefined && highestForLang !== active) {
         void handoffToSource(highestForLang, source?.id);
