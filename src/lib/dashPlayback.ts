@@ -95,5 +95,12 @@ export function attachDashPlayback(
     permittedHeaderCount: headers.length,
   });
 
-  return player;
+  return {
+    reset() {
+      if (disposed) return;
+      disposed = true;
+      video.removeEventListener('error', onVideoError);
+      player.reset();
+    },
+  };
 }
