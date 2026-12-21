@@ -201,7 +201,7 @@ export default function App() {
     const previous = activeSourceRef.current || selected;
     if (!video || !previous || source.id === previous.id || manualSwitchRef.current) return;
     const resumeAt = video.currentTime || clock || 0;
-    const wasPlaying = !video.paused;
+    const wasPlaying = true; // Selecting a source is an explicit request to resume playback.
     const previousMuted = video.muted;
     const previousVolume = video.volume;
     manualSwitchRef.current = true;
@@ -534,7 +534,7 @@ export default function App() {
       if (['Escape', 'Backspace', 'BrowserBack'].includes(event.key)) {
         if (activeDockMenu) { event.preventDefault(); setActiveDockMenu(null); return; }
         if (overlayMounted) { event.preventDefault(); setOverlayMounted(false); setControlsVisible(true); return; }
-        return;
+        event.preventDefault(); exit(); return;
       }
       if (typing || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       const root = document.querySelector('.player-shell');
