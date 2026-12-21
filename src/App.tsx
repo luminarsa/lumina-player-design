@@ -204,7 +204,6 @@ export default function App() {
   const sourceTransitionPendingRef = useRef(false);
   const transitionSourceRef = useRef<(failedId: string, reason: 'downgrade' | 'error') => void>(() => {});
 
-  const [videoKey, setVideoKey] = useState(0);
   const [currentSeason, setCurrentSeason] = useState(initialSeason);
   const [currentEpisode, setCurrentEpisode] = useState(initialEpisode);
   const [nextEpisode, setNextEpisode] = useState<{ season: number; episode: number; name?: string } | null>(null);
@@ -290,7 +289,7 @@ export default function App() {
       if (dualDeckRef.current === engine) dualDeckRef.current = null;
       engine.destroy();
     };
-  }, [videoKey]);
+  }, []);
 
   // Probe browser/OS audio capabilities once on mount
   useEffect(() => {
@@ -392,6 +391,9 @@ export default function App() {
       }
     }
   }, [volume]);
+
+  const autoplayRef = useRef<() => Promise<void>>(async () => {});
+  autoplayRef.current = autoplay;
 
   const unavailableMessage = useCallback(
     () => (type === 'tv' ? `Episode ${currentEpisode} is not yet available on Lumina.` : `${title} is not yet available on Lumina.`),
@@ -577,7 +579,10 @@ export default function App() {
     let startupSelectionLocked = false;
     let startupSelectionTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
-    let startupNoEnglishTimer: number | null = null;
+    let discoveryCheckTimer: number | null = null;
+    let httpFallbackFinished = false;
+    const discoveryStartedAt = Date.now();
+    const maxDiscoveryMs = 30000;
 
     const orderSources = (items: StreamSource[]) => items
       .filter(item => sourceMatchesLanguage(item, 'en'))
@@ -602,9 +607,9 @@ export default function App() {
         window.clearTimeout(startupFallbackTimer);
         startupFallbackTimer = null;
       }
-      if (startupNoEnglishTimer !== null) {
-        window.clearTimeout(startupNoEnglishTimer);
-        startupNoEnglishTimer = null;
+      if (discoveryCheckTimer !== null) {
+        window.clearTimeout(discoveryCheckTimer);
+        discoveryCheckTimer = null;
       }
 
       accumulatedSources = [...ordered, ...accumulatedSources.filter(item => !sourceMatchesLanguage(item, 'en'))];
@@ -666,6 +671,27 @@ export default function App() {
       }
     };
 
+    const finishDiscoveryIfExhausted = () => {
+      if (startupSelectionLocked || hasEnglishSource()) return;
+      const timedOut = Date.now() - discoveryStartedAt >= maxDiscoveryMs;
+      if ((streamFinished && httpFallbackFinished) || (timedOut && httpFallbackFinished)) {
+        setBusy(false);
+        setErrorMessage(unavailableMessage());
+      }
+    };
+
+    const scheduleDiscoveryCheck = (delay: number) => {
+      if (discoveryCheckTimer !== null) window.clearTimeout(discoveryCheckTimer);
+      discoveryCheckTimer = window.setTimeout(() => {
+        discoveryCheckTimer = null;
+        if (startupSelectionLocked || stopped || hasEnglishSource()) return;
+        finishDiscoveryIfExhausted();
+        if (Date.now() - discoveryStartedAt < maxDiscoveryMs && !streamFinished) {
+          scheduleDiscoveryCheck(4000);
+        }
+      }, delay);
+    };
+
     const loadHttpFallback = async () => {
       if (fallbackStarted || stopped || controller.signal.aborted) return;
       fallbackStarted = true;
@@ -685,26 +711,28 @@ export default function App() {
           );
           if (controller.signal.aborted || stopped) return;
           const normalized = normalizePayload(raw, api);
-          if (!normalized.streams.length && !hasEnglishSource()) {
-            setBusy(false);
-            setErrorMessage(unavailableMessage());
-            return;
-          }
-
           // Merge HTTP results into any WebSocket results received during the
-          // fallback request. Never replace a source already selected or playing.
+          // fallback request. An empty HTTP response is not proof that MSA has
+          // finished discovering sources.
           publishSources(normalized.streams);
           publishSubtitles(normalized.subtitles);
-          if (!hasEnglishSource() && !startupSelectionLocked) {
-            setBusy(false);
-            setErrorMessage('No English-language source is available for this title.');
-          } else {
+          httpFallbackFinished = true;
+          if (hasEnglishSource()) {
             setErrorMessage('');
+          } else {
+            finishDiscoveryIfExhausted();
+            scheduleDiscoveryCheck(4000);
           }
           return;
         } catch {
           if (controller.signal.aborted || stopped) return;
           attempt += 1;
+          if (attempt >= 5) {
+            httpFallbackFinished = true;
+            finishDiscoveryIfExhausted();
+            scheduleDiscoveryCheck(4000);
+            return;
+          }
           await new Promise<void>(resolve => {
             const timer = window.setTimeout(resolve, Math.min(6000, 1000 * Math.pow(1.6, Math.min(attempt, 4))));
             controller.signal.addEventListener('abort', () => {
@@ -746,10 +774,16 @@ export default function App() {
           publishSubtitles(normalized.subtitles);
         } else if (event.type === 'complete') {
           streamFinished = true;
-          if (!hasEnglishSource()) void loadHttpFallback();
+          if (!hasEnglishSource()) {
+            void loadHttpFallback();
+            finishDiscoveryIfExhausted();
+          }
         } else if (event.type === 'stream_error') {
           streamFinished = true;
-          if (!hasEnglishSource()) void loadHttpFallback();
+          if (!hasEnglishSource()) {
+            void loadHttpFallback();
+            finishDiscoveryIfExhausted();
+          }
         }
         // provider_error is deliberately non-fatal: the other providers continue.
       };
@@ -758,7 +792,11 @@ export default function App() {
         if (!hasEnglishSource()) void loadHttpFallback();
       };
       socket.onclose = () => {
-        if (!streamFinished && !hasEnglishSource()) void loadHttpFallback();
+        streamFinished = true;
+        if (!hasEnglishSource()) {
+          void loadHttpFallback();
+          finishDiscoveryIfExhausted();
+        }
       };
     } catch {
       void loadHttpFallback();
@@ -769,9 +807,8 @@ export default function App() {
     // for the entire provider fan-out to finish.
     startupSelectionTimer = window.setTimeout(() => {
       startupSelectionTimer = null;
-      // At six seconds, use the best English source received so far. If none
-      // exists, keep searching rather than falling back to another language.
-      lockStartupSelection();
+      // Six seconds is the first discovery window, not a failure deadline.
+      if (!lockStartupSelection()) scheduleDiscoveryCheck(4000);
     }, 6000);
 
     startupFallbackTimer = window.setTimeout(() => {
@@ -780,18 +817,13 @@ export default function App() {
       }
     }, 3000);
 
-    startupNoEnglishTimer = window.setTimeout(() => {
-      if (!startupSelectionLocked && !hasEnglishSource()) {
-        setBusy(false);
-        setErrorMessage('No English-language source is available for this title.');
-      }
-    }, 10000);
+    scheduleDiscoveryCheck(10000);
 
     return () => {
       stopped = true;
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
-      if (startupNoEnglishTimer !== null) window.clearTimeout(startupNoEnglishTimer);
+      if (discoveryCheckTimer !== null) window.clearTimeout(discoveryCheckTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
@@ -997,13 +1029,8 @@ export default function App() {
         corsBlockedUrls.current.add(source.url);
         sourceSwitchPosition.current = v.currentTime || 0;
         setDspStatus('native-fallback');
-        if (dspRef.current?.isAttachedTo(v)) {
-          dspRef.current.destroy();
-          dspRef.current = null;
-          setVideoKey(k => k + 1);
-          return;
-        }
-        // Permit one later genuine failure from this native CORS retry.
+        dspRef.current?.destroy();
+        dspRef.current = null;
         failoverStarted = false;
         v.removeAttribute('crossorigin');
         resetStartupWatchdog();
@@ -1012,7 +1039,6 @@ export default function App() {
         return;
       }
 
-      failoverStarted = true;
       failedUrls.current.add(source.url);
       sourceSwitchPosition.current = v.currentTime || 0;
       const nextCandidate = [source.fallbackUrl || '', ...(source.candidateUrls || [])].find(
@@ -1024,7 +1050,7 @@ export default function App() {
         );
         setBusy(true);
       } else {
-        transitionSource(source.id, 'error');
+        transitionSourceRef.current(source.id, 'error');
       }
     };
 
@@ -1107,7 +1133,7 @@ export default function App() {
       clearStartupWatchdog();
       setDuration(v.duration || 0);
       updateResolution();
-      void autoplay();
+      void autoplayRef.current();
     };
 
     resetStartupWatchdog();
@@ -1325,7 +1351,7 @@ export default function App() {
       v.removeEventListener('playing', updateResolution);
       v.onerror = null;
     };
-  }, [active, source?.url, videoKey, transitionSource, autoplay]);
+  }, [active, source?.url]);
 
   // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
   useEffect(() => {
@@ -1937,62 +1963,14 @@ export default function App() {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
         hls.current.loadLevel = highestHlsLevel.current;
-      }
-      return;
-    }
-
-    if (value.startsWith('hls:')) {
-      qualityModeRef.current = 'manual';
-      manualSourceSelectionPending.current = true;
-      setQuality(value);
-      const lvlIndex = Number(value.slice(4));
-      if (hls.current) {
-        hls.current.currentLevel = lvlIndex;
-        hls.current.nextLevel = lvlIndex;
-        hls.current.loadLevel = lvlIndex;
-      }
-      return;
-    }
-
-    if (value.startsWith('source:')) {
-      const targetId = value.slice(7);
-      const index = sources.findIndex(x => x.id === targetId);
-      if (index < 0) return;
-
-      const targetSource = sources[index];
-      if (!sourceMatchesLanguage(targetSource, 'en')) return;
-      failed.current.delete(targetId);
-      downgraded.current.delete(targetId);
-      hasDowngraded.current = false;
-      failedUrls.current.delete(targetSource.url);
-      (targetSource.candidateUrls || []).forEach(u => failedUrls.current.delete(u));
-      if (targetSource.fallbackUrl) failedUrls.current.delete(targetSource.fallbackUrl);
-
-      qualityModeRef.current = 'manual';
-      setQuality(value);
-      setErrorMessage('');
-      activeLanguageRef.current = 'en';
-
-      if (index !== active) {
-        manualSourceSelectionPending.current = true;
-        void handoffToSource(index, source?.id).then(switched => {
-          if (!switched) {
-            manualSourceSelectionPending.current = false;
-            setSourceFallbackNotice('That source could not be verified. Your current stream has been kept.');
-            if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
-            sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
-          }
-        });
-      } else if (hls.current && highestHlsLevel.current >= 0) {
-        hls.current.currentLevel = highestHlsLevel.current;
-        hls.current.nextLevel = highestHlsLevel.current;
-        hls.current.loadLevel = highestHlsLevel.current;
       } else {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        setBusy(true);
-        setVideoKey(k => k + 1);
+        // The selected source is already active; do not reload it.
+        setBusy(false);
       }
     }
+  };
+
+  const videoEvents:    }
   };
 
   const videoEvents: VideoHTMLAttributes<HTMLVideoElement> = {
@@ -2131,7 +2109,7 @@ export default function App() {
       }}
     >
       <video
-        key={`deck-a-${videoKey}`}
+        key="deck-a"
         ref={node => {
           const previous = videoDeckA.current;
           videoDeckA.current = node;
@@ -2145,7 +2123,7 @@ export default function App() {
         {...videoEvents}
       />
       <video
-        key={`deck-b-${videoKey}`}
+        key="deck-b"
         ref={node => {
           const previous = videoDeckB.current;
           videoDeckB.current = node;
