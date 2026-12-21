@@ -27,7 +27,7 @@ Examples:
 ></iframe>
 ```
 
-Autoplay is enforced by default; there is no autoplay query parameter. The player attempts audible autoplay and falls back to muted autoplay if the browser blocks audio. Audio is restored after the first user interaction.
+Autoplay is enforced by default; there is no autoplay query parameter. The player always attempts playback with audio enabled and never intentionally falls back to muted playback. If the browser blocks audible autoplay, the player presents its normal Play action; activating it retries playback with sound enabled. Mobile browsers may still require that user gesture under their autoplay policies.
 
 ## Embed customization
 
