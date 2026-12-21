@@ -863,6 +863,8 @@ export default function App() {
       connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
+      mp4CleanupRef.current?.();
+      mp4CleanupRef.current = null;
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) hls.destroy();
