@@ -28,7 +28,7 @@ export async function loadMedia(
   const abortFromParent = () => requestController.abort();
   if (signal.aborted) requestController.abort();
   else signal.addEventListener('abort', abortFromParent, { once: true });
-  const timeout = window.setTimeout(() => requestController.abort(), 12000);
+  const timeout = window.setTimeout(() => requestController.abort(), 10000);
   const path = request.mediaType === 'movie'
     ? '/api/sources/movie/' + encodeURIComponent(request.tmdbId)
     : '/api/sources/tv/' + encodeURIComponent(request.tmdbId) + '/' + request.season + '/' + request.episode;
