@@ -215,16 +215,15 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       : [];
     const original = str(variant.url || details.original_url || details.upstream_url).trim();
     const resolverProxy = str(details.resolver_proxy_url || details.proxy_url).trim();
-    const msaProxy = str(details.msa_proxy_url).trim();
-    const proxy = resolverProxy || msaProxy;
+    const proxy = resolverProxy;
     const requiresProxy = details.requires_proxy === true || variant.requires_proxy === true;
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
 
     const orderedUrls: unknown[] = requiresProxy
-      ? [resolverProxy, msaProxy, ...rawCandidates, details.original_url, details.upstream_url, variant.url]
+      ? [resolverProxy, ...rawCandidates, details.original_url, details.upstream_url, variant.url]
       : urlKind === 'direct'
-        ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, resolverProxy, msaProxy]
-        : [...rawCandidates, resolverProxy, msaProxy, variant.url, details.original_url, details.upstream_url];
+        ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, resolverProxy]
+        : [...rawCandidates, resolverProxy, variant.url, details.original_url, details.upstream_url];
 
     const selected = orderedUrls
       .map((value: unknown) => str(value).trim())
@@ -290,7 +289,6 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         absolute(str(details.upstream_url || details.original_url || original), base),
         ...rawCandidates.map((value: string) => absolute(value, base)),
         resolverProxy ? absolute(resolverProxy, base) : '',
-        msaProxy ? absolute(msaProxy, base) : ''
       ].filter(Boolean))],
       title: serverName,
       serverName,
