@@ -19,6 +19,15 @@ function safeDecode(value: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+function isProxyRelayUrl(value: string): boolean {
+  try {
+    const pathname = new URL(value).pathname;
+    return /\/(?:api\/stream\/proxy|api\/proxy\/stream)(?:\/|$)/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function isHlsUrl(url: string, mimeType?: string, sourceType?: string): boolean {
   if (/mpegurl|m3u8|hls/i.test(sourceType || '') || /mpegurl/i.test(mimeType || '')) return true;
   return /\.m3u8(?:[?#&\s]|$)/i.test(url) || /\.m3u8(?:[?#&\s]|$)/i.test(safeDecode(url));
@@ -68,7 +77,7 @@ function qualityLabel(variant: any, resolver: any): string {
 function candidateUrl(candidate: any): string {
   if (typeof candidate === 'string') return candidate.trim();
   if (candidate && typeof candidate === 'object') {
-    return str(candidate.url || candidate.proxy_url || candidate.original_url || candidate.src).trim();
+    return str(candidate.url || candidate.original_url || candidate.src).trim();
   }
   return '';
 }
@@ -203,8 +212,10 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
     const rawCandidates: string[] = Array.isArray(details.playback_candidates)
       ? details.playback_candidates
-          .filter((candidate: any) => !candidate || typeof candidate !== 'object' ||
-            !/proxy/i.test(str(candidate.kind)))
+          .filter((candidate: any) => {
+            if (candidate && typeof candidate === 'object' && /proxy/i.test(str(candidate.kind))) return false;
+            return !isProxyRelayUrl(candidateUrl(candidate));
+          })
           .map(candidateUrl)
           .filter(Boolean)
       : [];
@@ -214,7 +225,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       rawCandidates[0]
     ).trim();
     const url = directRaw ? absolute(directRaw, base) : '';
-    if (!/^https?:\/\//i.test(url)) return;
+    if (!/^https?:\/\//i.test(url) || isProxyRelayUrl(url)) return;
 
     const fallbackUrl = rawCandidates
       .map(value => absolute(value, base))
