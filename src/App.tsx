@@ -22,8 +22,38 @@ function isMkv(source: StreamSource) {
 function isHls(source: StreamSource) {
   return /hls|mpegurl|m3u8/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
+function isMp4(source: StreamSource) {
+  return /mp4|m4v/i.test([source.sourceType, source.mimeType, source.url].join(' '));
+}
+function isWebm(source: StreamSource) {
+  return /webm/i.test([source.sourceType, source.mimeType, source.url].join(' '));
+}
+function isDash(source: StreamSource) {
+  return isDashSource(source.url, source.mimeType, source.sourceType);
+}
 function isSupportedTestFormat(source: StreamSource) {
-  return isHls(source) || isMkv(source) || isDashSource(source.url, source.mimeType, source.sourceType);
+  return isHls(source) || isDash(source) || isMkv(source) || isMp4(source) || isWebm(source);
+}
+function formatName(source: StreamSource) {
+  if (isHls(source)) return 'HLS';
+  if (isDash(source)) return 'DASH';
+  if (isMkv(source)) return 'MKV';
+  if (isWebm(source)) return 'WebM';
+  if (isMp4(source)) return /\\.m4v(?:[?#]|$)/i.test(source.url) ? 'M4V' : 'MP4';
+  return 'Unsupported';
+}
+function requiresProxyForHeaders(source: StreamSource) {
+  const names = Object.keys(source.headers || {}).map(name => name.toLowerCase());
+  if (!names.length) return false;
+  // Native video elements cannot attach custom headers at all. Shaka can
+  // attach ordinary headers, but browsers reserve these request headers.
+  if (!isHls(source) && !isDash(source)) return true;
+  return names.some(name =>
+    ['accept-encoding', 'access-control-request-headers', 'access-control-request-method',
+      'connection', 'content-length', 'cookie', 'cookie2', 'host', 'origin', 'referer',
+      'transfer-encoding', 'user-agent'].includes(name) ||
+    name.startsWith('sec-') || name.startsWith('proxy-')
+  );
 }
 
 export default function App() {
@@ -35,6 +65,8 @@ export default function App() {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [selected, setSelected] = useState<StreamSource | null>(null);
   const [sourceCount, setSourceCount] = useState(0);
+  const [returnedSourceCount, setReturnedSourceCount] = useState(0);
+  const [sourceSummary, setSourceSummary] = useState('');
   const [quality, setQuality] = useState('');
   const [clock, setClock] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -63,7 +95,9 @@ export default function App() {
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
-        setError('No HLS, DASH or MKV sources were returned within the 6-second source window.');
+        setError(sourceList.length === 0
+          ? 'The MSA returned no usable source URLs within the 6-second source window.'
+          : `The MSA returned ${sourceList.length} source(s), but none used a supported format. Supported formats: HLS, DASH, MP4, M4V, WebM and MKV.`);
         return;
       }
       selectedOnce = true;
@@ -82,8 +116,11 @@ export default function App() {
         video.volume = volume;
         video.muted = false;
 
-        if (isHls(source) || isDashSource(source.url, source.mimeType, source.sourceType)) {
-          const player = await loadWithShaka(video, source, message => {
+        const useProxy = Boolean(source.proxyUrl && requiresProxyForHeaders(source));
+        const playbackSource = useProxy ? { ...source, url: source.proxyUrl! } : source;
+
+        if (isHls(source) || isDash(source)) {
+          const player = await loadWithShaka(video, playbackSource, message => {
             if (!closed) {
               setBusy(false);
               setError('Stream playback error: ' + message);
@@ -95,9 +132,10 @@ export default function App() {
           }
           shakaRef.current = player;
         } else {
-          // MKV is deliberately sent to the browser's native media pipeline.
-          // Actual support depends on the browser, OS and codecs in the file.
-          video.src = source.url;
+          // Progressive MP4/M4V, WebM and best-effort MKV use native playback.
+          // Native video cannot attach request headers, so use an MSA proxy
+          // whenever one was supplied for a source that declares headers.
+          video.src = playbackSource.url;
           video.load();
         }
 
@@ -114,7 +152,10 @@ export default function App() {
                 setAutoplayBlocked(true);
                 setError('');
               } else {
-                setError('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)));
+                const headerHint = Object.keys(source.headers || {}).length && !source.proxyUrl
+                  ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
+                  : '';
+                setError('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
               }
             }
           }
@@ -127,7 +168,10 @@ export default function App() {
       } catch (reason) {
         if (closed) return;
         setBusy(false);
-        setError('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)));
+        const headerHint = Object.keys(source.headers || {}).length && !source.proxyUrl
+          ? ' The source declares request headers, but no proxy URL was supplied; browser restrictions may prevent playback.'
+          : '';
+        setError('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
       }
     };
 
@@ -149,7 +193,13 @@ export default function App() {
             api
           );
           sourceList = [...sourceList, ...normalized.streams];
-          setSourceCount(sourceList.filter(isSupportedTestFormat).length);
+          const supported = sourceList.filter(isSupportedTestFormat);
+          setReturnedSourceCount(sourceList.length);
+          setSourceCount(supported.length);
+          const counts = ['HLS', 'DASH', 'MP4', 'M4V', 'WebM', 'MKV'].map(format =>
+            `${format} ${sourceList.filter(source => formatName(source) === format).length}`
+          );
+          setSourceSummary(counts.join(' · '));
         }
         if (message.type === 'complete') chooseBest();
       };
@@ -163,7 +213,7 @@ export default function App() {
         if (!selectedOnce) chooseBest();
       };
       // Collect for at most six seconds, then immediately try the highest
-      // quality HLS/MKV source received so far.
+      // quality supported source received so far.
       collectionTimer = window.setTimeout(chooseBest, 6000);
     } catch {
       setBusy(false);
@@ -217,7 +267,7 @@ export default function App() {
         onClick={toggle}
       />
       {!busy && !error && controls && <header className="topbar"><div className="brand">LUMINA</div><div className="media-title">{title}</div></header>}
-      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Finding the best available source…</span><small>{sourceCount} HLS/DASH/MKV sources found · 6-second selection window</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Finding the best available source…</span><small>{returnedSourceCount} source(s) received · {sourceCount} supported · 6-second selection window</small><small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
       {error && !busy && <div className="center-state error"><span>{error}</span><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={toggle}><Play size={17} /> Play</button></div>}
       {!busy && !error && <div className={'control-dock ' + (controls ? 'visible' : '')}>
@@ -226,7 +276,7 @@ export default function App() {
           <button aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>{playing ? <Pause /> : <Play />}</button>
           <button aria-label="Volume down" onClick={() => setVolume(value => Math.max(0, value - 0.1))}><VolumeX /></button>
           <button aria-label="Volume up" onClick={() => setVolume(value => Math.min(1, value + 0.1))}><Volume2 /></button>
-        </div><div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + (isHls(selected) ? 'HLS' : isDashSource(selected.url, selected.mimeType, selected.sourceType) ? 'DASH' : 'MKV') : ''}</span><button aria-label="Exit player" onClick={exit}><LogOut /></button></div></div>
+        </div><div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + formatName(selected) : ''}</span><button aria-label="Exit player" onClick={exit}><LogOut /></button></div></div>
       </div>}
     </main>
   );
