@@ -1,4 +1,4 @@
-import dashjs from 'dashjs';
+import * as dashjs from 'dashjs';
 import type { StreamSource } from '../types';
 
 const BLOCKED_HEADERS = new Set([
