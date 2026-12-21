@@ -55,8 +55,11 @@ export async function loadWithShaka(
   });
   applyRequestHeaders(player, source.headers);
   player.addEventListener('error', event => {
-    const detail = (event as Event & { detail?: { message?: string; code?: number } }).detail;
-    onError(detail?.message || (detail?.code ? `Shaka error ${detail.code}` : 'Shaka playback error'));
+    const detail = (event as Event & { detail?: { message?: string; code?: number; category?: number; data?: unknown[] } }).detail;
+    const code = detail?.code ? `Shaka error ${detail.code}` : 'Shaka playback error';
+    const category = detail?.category !== undefined ? ` (category ${detail.category})` : '';
+    const extra = detail?.data?.length ? ` — ${String(detail.data[0]).slice(0, 180)}` : '';
+    onError((detail?.message || code) + category + extra);
   });
 
   try {
