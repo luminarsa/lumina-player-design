@@ -39,7 +39,9 @@ export async function waitForDecodedAudio(
       }
 
       const decodedBytes = Number(extended.webkitAudioDecodedByteCount || 0);
-      if (hasDecodedByteCounter && decodedBytes > initialDecodedBytes) {
+      const timeAdvanced = video.currentTime > initialTime + 0.35;
+      if (hasDecodedByteCounter &&
+          (decodedBytes > initialDecodedBytes || (decodedBytes > 0 && timeAdvanced))) {
         finish(true);
         return;
       }
@@ -55,7 +57,6 @@ export async function waitForDecodedAudio(
 
       const shakaTrackEnabled = hasShakaAudioTrack();
       const browserReportsAudio = extended.mozHasAudio === true;
-      const timeAdvanced = video.currentTime > initialTime + 0.35;
       if (!hasDecodedByteCounter && timeAdvanced &&
           (nativeTrackEnabled || shakaTrackEnabled || browserReportsAudio)) {
         finish(true);
