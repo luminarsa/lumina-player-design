@@ -91,6 +91,8 @@ export default function App() {
   const [nextSeconds, setNextSeconds] = useState(15);
   const [controlsVisible, setControlsVisible] = useState(true);
   const controlsTimer = useRef<number | null>(null);
+  const activeSourceRef = useRef<StreamSource | null>(null);
+  const manualSwitchRef = useRef(false);
 
 
 
@@ -194,27 +196,101 @@ export default function App() {
 
   const selectSource = async (source: StreamSource) => {
     const video = videoRef.current;
-    if (!video) return;
-    setSelected(source);
-    setQuality(source.quality || 'Unknown');
+    const previous = activeSourceRef.current || selected;
+    if (!video || !previous || source.id === previous.id || manualSwitchRef.current) return;
+    const resumeAt = video.currentTime || clock || 0;
+    const wasPlaying = !video.paused;
+    const previousMuted = video.muted;
+    const previousVolume = video.volume;
+    manualSwitchRef.current = true;
+    setOverlayMounted(false);
+    setActiveDockMenu(null);
     setBusy(true);
-    const oldPlayer = shakaRef.current;
-    shakaRef.current = null;
-    if (oldPlayer) { try { await oldPlayer.destroy(); } catch { /* continue */ } }
+    setError('');
     video.pause();
-    video.removeAttribute('src');
-    video.replaceChildren();
-    video.load();
+    const destroyCurrent = async () => {
+      const player = shakaRef.current;
+      shakaRef.current = null;
+      if (player) { try { await player.destroy(); } catch { /* cleanup continues */ } }
+      video.pause();
+      video.removeAttribute('src');
+      video.replaceChildren();
+      video.load();
+    };
+    const loadCandidate = async (candidate: StreamSource, position: number) => {
+      const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
+        ? { ...candidate, url: candidate.proxyUrl } : candidate;
+      if (isHls(candidate) || isDash(candidate)) {
+        shakaRef.current = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
+          if (fatal) setError('Playback error: ' + message);
+        });
+      } else {
+        video.src = playbackSource.url;
+        video.load();
+      }
+      await new Promise<void>((resolve, reject) => {
+        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) { resolve(); return; }
+        const timeout = window.setTimeout(() => finish(new Error('Source did not become ready in time')), 15000);
+        const onReady = () => finish();
+        const onError = () => finish(new Error('The browser could not decode or load this source'));
+        const finish = (reason?: Error) => {
+          window.clearTimeout(timeout);
+          video.removeEventListener('canplay', onReady);
+          video.removeEventListener('loadeddata', onReady);
+          video.removeEventListener('error', onError);
+          reason ? reject(reason) : resolve();
+        };
+        video.addEventListener('canplay', onReady, { once: true });
+        video.addEventListener('loadeddata', onReady, { once: true });
+        video.addEventListener('error', onError, { once: true });
+      });
+      if (position > 0) {
+        try { video.currentTime = position; } catch { /* metadata may still be settling */ }
+        if (Math.abs(video.currentTime - position) > 2) {
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, 5000);
+            video.addEventListener('seeked', () => { window.clearTimeout(timer); resolve(); }, { once: true });
+          });
+        }
+      }
+      video.volume = previousVolume;
+      video.muted = previousMuted;
+      if (wasPlaying) {
+        try { await video.play(); }
+        catch (reason) {
+          if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
+            video.muted = true;
+            await video.play();
+            setAutoplayBlocked(false);
+          } else throw reason;
+        }
+      }
+    };
     try {
-      if (isHls(source) || isDash(source)) {
-        shakaRef.current = await loadWithShaka(video, source, (message, fatal = true) => { if (fatal) setError('Playback error: ' + message); });
-      } else { video.src = source.url; video.load(); }
-      try { await video.play(); setAutoplayBlocked(false); }
-      catch { video.muted = true; try { await video.play(); setAutoplayBlocked(false); } catch { setAutoplayBlocked(true); } }
-      setBusy(false); setError('');
-    } catch (reason) {
+      await destroyCurrent();
+      await loadCandidate(source, resumeAt);
+      activeSourceRef.current = source;
+      setSelected(source);
+      setQuality(source.quality || 'Unknown');
       setBusy(false);
-      setError('Could not load selected source: ' + (reason instanceof Error ? reason.message : String(reason)));
+      setError('');
+      setAutoplayBlocked(false);
+    } catch (switchError) {
+      try {
+        await destroyCurrent();
+        await loadCandidate(previous, resumeAt);
+        activeSourceRef.current = previous;
+        setSelected(previous);
+        setQuality(previous.quality || 'Unknown');
+        setBusy(false);
+        setError('That source could not be played. Your previous source has been restored.');
+      } catch (restoreError) {
+        setBusy(false);
+        setError('The selected source failed and the previous source could not be restored. ' +
+          (restoreError instanceof Error ? restoreError.message : String(restoreError)));
+      }
+    } finally {
+      manualSwitchRef.current = false;
     }
   };
 
@@ -253,7 +329,7 @@ export default function App() {
     };
 
     const tryNextSource = async (reason: string, failedAttempt: number) => {
-      if (closed || failedAttempt !== attemptId) return;
+      if (closed || manualSwitchRef.current || failedAttempt !== attemptId) return;
       const nextIndex = activeCandidateIndex + 1;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
@@ -267,6 +343,7 @@ export default function App() {
       setAutoplayBlocked(false);
       setSelected(next);
       setQuality(next.quality || 'Unknown');
+      activeSourceRef.current = next;
       await clearActivePlayback();
       if (closed || failedAttempt !== attemptId) return;
       setError(`Previous source failed. Trying the next best source (${nextIndex + 1} of ${candidateQueue.length})…`);
@@ -292,6 +369,7 @@ export default function App() {
       selectedOnce = true;
       activeCandidateIndex = 0;
       const best = candidates[0];
+      activeSourceRef.current = best;
       setSelected(best);
       setQuality(best.quality || 'Unknown');
       void start(best);
@@ -514,7 +592,7 @@ export default function App() {
             sources={sources} subtitles={subtitles} activeSource={activeSourceIndex} activeSubtitle={-1}
             quality={quality} playbackResolution={quality} hlsLevels={[]} watchlistAvailable={false}
             watchlistState="idle" onWatchlist={() => {}} onResume={handlePlayPause}
-            onQuality={value => { const target = sources.find(item => item.quality === value || formatQualityLabel(qualityRank(item.quality)) === value); if (target) void selectSource(target); }}
+            onQuality={value => { const id = value.startsWith('source:') ? value.slice(7) : ''; const target = sources.find(item => item.id === id); if (target) void selectSource(target); }}
             onLanguage={code => { const target = sources.find(item => (item.languageCode || item.language).toLowerCase().startsWith(code.toLowerCase())); if (target) void selectSource(target); }}
             onSubtitle={() => {}} onEpisode={handleEpisodeSelection}
           />
@@ -523,7 +601,16 @@ export default function App() {
       {!busy && !error && controlsVisible && (
         <header className="topbar"><div className="brand"><span className={brand === 'Disney' ? 'brand-mark disney-mark' : 'brand-mark'}>{brandMark}</span>{brand}</div><div className="media-title">{title}</div></header>
       )}
-      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Preparing your experience</span><small>{returnedSourceCount} source(s) received · {sourceCount} supported</small><small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      {busy && <div className="loading-experience" style={meta.backdrop ? { backgroundImage: 'linear-gradient(90deg,rgba(0,0,0,.94),rgba(0,0,0,.72)),url("' + meta.backdrop + '")' } : undefined}>
+        {meta.poster && <img className="loading-poster" src={meta.poster} alt="" />}
+        <div className="loading-copy"><span className="eyebrow">{mediaType === 'tv' ? 'NOW PLAYING · SEASON ' + season + ' EPISODE ' + episode : 'NOW PLAYING'}</span>
+          <h1>{title}{mediaType === 'tv' && meta.episodeTitle ? <small>{meta.episodeTitle}</small> : null}</h1>
+          <p>{mediaType === 'tv' ? meta.episodeOverview || meta.overview : meta.overview}</p>
+          <div className="loading-meta">{[meta.year, meta.genre, meta.rating ? '★ ' + meta.rating : ''].filter(Boolean).join(' · ')}</div>
+          <div className="loading-status"><LoaderCircle className="spin" size={24} /><span>Preparing your experience</span></div>
+          <small>{returnedSourceCount} source(s) received · {sourceCount} supported</small>
+          <small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>
+        </div></div>}
       {error && !busy && <div className="center-state error"><span>{error}</span><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
