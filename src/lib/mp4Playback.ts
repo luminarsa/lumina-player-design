@@ -90,7 +90,6 @@ export function attachMp4Playback(
     // managed separately and must never be required for MP4 sound.
     video.defaultMuted = false;
     video.muted = false;
-    if (video.volume <= 0) video.volume = 1;
   };
 
   const onMetadata = () => {
@@ -151,7 +150,6 @@ export function attachMp4Playback(
   video.addEventListener('canplay', onCanPlay);
   video.addEventListener('playing', onPlaying);
   video.addEventListener('error', onError);
-  video.addEventListener('volumechange', restoreNativeAudio);
 
   video.preload = 'auto';
   video.defaultMuted = false;
@@ -194,6 +192,5 @@ export function attachMp4Playback(
     video.removeEventListener('canplay', onCanPlay);
     video.removeEventListener('playing', onPlaying);
     video.removeEventListener('error', onError);
-    video.removeEventListener('volumechange', restoreNativeAudio);
   };
 }
