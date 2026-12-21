@@ -65,6 +65,36 @@ function hasHeadersThatNeedProxy(source: StreamSource) {
     ((!isHls(source) && !isDash(source)) || requiresProxyForHeaders(source));
 }
 
+function isMobilePlayback() {
+  const ua = navigator.userAgent || '';
+  const touchMac = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || touchMac;
+}
+
+function estimatedNetworkQualityCap(): number {
+  const connection = (navigator as Navigator & {
+    connection?: { downlink?: number; effectiveType?: string; saveData?: boolean };
+  }).connection;
+  if (!connection) return 0;
+  let mbps = Number(connection.downlink || 0);
+  const type = String(connection.effectiveType || '').toLowerCase();
+  if (type === 'slow-2g') mbps = Math.min(mbps || 0.35, 0.35);
+  else if (type === '2g') mbps = Math.min(mbps || 0.7, 0.7);
+  else if (type === '3g') mbps = Math.min(mbps || 2, 2);
+  else if (!mbps && type === '4g') mbps = 5;
+  if (connection.saveData) mbps = Math.min(mbps || 1.5, 1.5);
+  if (!mbps) return 0;
+  // Reserve bandwidth for audio, protocol overhead and normal network variation.
+  if (mbps >= 24) return 2160;
+  if (mbps >= 14) return 1440;
+  if (mbps >= 8) return 1080;
+  if (mbps >= 4.5) return 720;
+  if (mbps >= 2.8) return 576;
+  if (mbps >= 1.8) return 480;
+  if (mbps >= 1.1) return 380;
+  return 360;
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const shakaRef = useRef<Awaited<ReturnType<typeof loadWithShaka>> | null>(null);
@@ -210,9 +240,16 @@ export default function App() {
 
   useEffect(() => () => { dspRef.current?.destroy(); dspRef.current = null; }, []);
 
-  const ensureDspEngaged = (profile: AudioProfileId) => {
+  const ensureDspEngaged = (profile: AudioProfileId, explicitSelection = false) => {
     const video = videoRef.current;
     if (!video) return;
+    // Mobile browsers are more likely to suspend Web Audio during media
+    // autoplay/background transitions. Keep native audio as the default
+    // mobile route; DSP can be enabled deliberately from the Audio Mode menu.
+    if (isMobilePlayback() && !explicitSelection) {
+      setDspStatus('native-fallback');
+      return;
+    }
     if (profile === 'studio') {
       if (dspRef.current?.isAttachedTo(video)) {
         dspRef.current.setProfile('studio');
@@ -229,7 +266,7 @@ export default function App() {
 
   const selectAudioProfile = (profile: AudioProfileId) => {
     setAudioProfile(profile);
-    ensureDspEngaged(profile);
+    ensureDspEngaged(profile, true);
     setActiveDockMenu(null);
   };
   useEffect(() => {
@@ -416,6 +453,8 @@ export default function App() {
     let activeCandidateIndex = -1;
     let attemptId = 0;
     let activeVideoErrorHandler: (() => void) | null = null;
+    let adaptiveWaitTimer: number | null = null;
+    let lastAdaptiveSwitchAt = 0;
 
     const clearActivePlayback = async () => {
       if (activeVideoErrorHandler) {
@@ -459,7 +498,8 @@ export default function App() {
       if (closed || selectedOnce) return;
       const candidates = [...new Map(sourceList
         .filter(isSupportedTestFormat)
-        .sort((a, b) => qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality) || Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)))
+        .sort((a, b) => Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)) ||
+          qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality))
         .map(source => [`${source.url}| ${source.proxyUrl || ''}`, source])).values()];
       candidateQueue = candidates;
       setSources(candidates);
@@ -471,7 +511,14 @@ export default function App() {
       }
       selectedOnce = true;
       activeCandidateIndex = 0;
-      const best = candidates[0];
+      const networkCap = estimatedNetworkQualityCap();
+      const best = networkCap
+        ? candidates.find(source => {
+            const rank = qualityRank(source.quality || source.advertisedQuality);
+            return rank > 0 && rank <= networkCap;
+          }) || candidates[0]
+        : candidates[0];
+      activeCandidateIndex = Math.max(0, candidates.findIndex(source => source.id === best.id));
       activeSourceRef.current = best;
       setSelected(best);
       setQuality(best.quality || 'Unknown');
@@ -575,6 +622,54 @@ export default function App() {
       }
     };
 
+    const scheduleAdaptiveDownshift = () => {
+      if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
+      adaptiveWaitTimer = window.setTimeout(() => {
+        adaptiveWaitTimer = null;
+        if (closed || manualSwitchRef.current || !video || video.paused) return;
+        if (Date.now() - lastAdaptiveSwitchAt < 18000) return;
+        const current = activeSourceRef.current || selected;
+        const currentRank = qualityRank(current?.quality || current?.advertisedQuality);
+        if (!current || !currentRank) return;
+        const cap = estimatedNetworkQualityCap();
+        // Rebuffering always permits a one-tier step down. A network estimate
+        // can trigger the same behavior when the active source exceeds capacity.
+        const lower = sourceList.filter(source => isSupportedTestFormat(source) &&
+          qualityRank(source.quality || source.advertisedQuality) > 0 &&
+          qualityRank(source.quality || source.advertisedQuality) < currentRank &&
+          (!cap || qualityRank(source.quality || source.advertisedQuality) <= Math.max(cap, currentRank - 1)));
+        if (!lower.length) return;
+        lower.sort((a, b) =>
+          Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)) ||
+          qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality));
+        const next = lower[0];
+        lastAdaptiveSwitchAt = Date.now();
+        activeCandidateIndex = Math.max(0, candidateQueue.findIndex(source => source.id === next.id));
+        showSourceNotice(`Network is struggling. Switching from ${current.quality || 'current quality'} to ${next.quality || 'a lower quality'} to keep playback smooth.`);
+        void selectSource(next);
+      }, 4200);
+    };
+
+    const onWaiting = () => scheduleAdaptiveDownshift();
+    const onPlayingStable = () => {
+      if (adaptiveWaitTimer !== null) {
+        window.clearTimeout(adaptiveWaitTimer);
+        adaptiveWaitTimer = null;
+      }
+    };
+    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
+    const onConnectionChange = () => {
+      const cap = estimatedNetworkQualityCap();
+      const current = activeSourceRef.current || selected;
+      if (cap && current && qualityRank(current.quality || current.advertisedQuality) > cap) {
+        scheduleAdaptiveDownshift();
+      }
+    };
+    video.addEventListener('waiting', onWaiting);
+    video.addEventListener('stalled', onWaiting);
+    video.addEventListener('playing', onPlayingStable);
+    connection?.addEventListener('change', onConnectionChange);
+
     try {
       socket = openMediaSourceStream(api, {
         tmdbId,
@@ -622,6 +717,11 @@ export default function App() {
     return () => {
       closed = true;
       window.clearTimeout(collectionTimer);
+      if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
+      video.removeEventListener('waiting', onWaiting);
+      video.removeEventListener('stalled', onWaiting);
+      video.removeEventListener('playing', onPlayingStable);
+      connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
       const player = shakaRef.current;
@@ -805,6 +905,9 @@ export default function App() {
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
         onPlaying={event => {
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
+          // Resume a previously suspended audio context whenever playback
+          // returns to the foreground; native mobile playback remains intact.
+          void dspRef.current?.resume();
           const currentVideo = event.currentTarget;
           if ('requestVideoFrameCallback' in currentVideo) {
             let settled = false;
