@@ -453,7 +453,7 @@ export default function App() {
             if (data.fatal) void transitionSourceRef.current(target.id, 'error');
           });
         }
-        handoffSourceUrlRef.current = target.url;
+        handoffSourceUrlRef.current = selectedUrl;
         sourceSwitchPosition.current = null;
         lastAdaptiveSwitch.current = Date.now();
         lowBufferSamples.current = 0;
