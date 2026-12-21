@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import type { CSSProperties } from 'react';
 import { Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
 import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
-import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
 import { qualityRank, formatQualityLabel } from './lib/quality';
 import { isEnglishCode } from './lib/language';
-import { waitForDecodedAudio } from './lib/audioGuard';
 import type { StreamSource, SubtitleTrack } from './types';
 import PausedExperience from './PausedExperience';
 
@@ -35,10 +34,11 @@ function isWebm(source: StreamSource) {
   return /webm/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
 function isDash(source: StreamSource) {
-  return isDashSource(source.url, source.mimeType, source.sourceType);
+  return /dash|application\/dash\+xml|\.mpd(?:[?#]|$)/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
 function isSupportedTestFormat(source: StreamSource) {
-  return isHls(source) || isDash(source) || isMkv(source) || isMp4(source) || isWebm(source);
+  const nativeDash = isDash(source) && Boolean(document.createElement('video').canPlayType('application/dash+xml'));
+  return isHls(source) || nativeDash || isMkv(source) || isMp4(source) || isWebm(source);
 }
 function formatName(source: StreamSource) {
   if (isHls(source)) return 'HLS';
@@ -51,9 +51,9 @@ function formatName(source: StreamSource) {
 function requiresProxyForHeaders(source: StreamSource) {
   const names = Object.keys(source.headers || {}).map(name => name.toLowerCase());
   if (!names.length) return false;
-  // Native video elements cannot attach custom headers at all. Shaka can
-  // attach ordinary headers, but browsers reserve these request headers.
-  if (!isHls(source) && !isDash(source)) return true;
+  // HLS.js can attach ordinary headers to manifest/segment requests. Native
+  // media playback (including progressive files and native HLS) cannot.
+  if (!isHls(source) || !Hls.isSupported()) return true;
   return names.some(name =>
     ['accept-encoding', 'access-control-request-headers', 'access-control-request-method',
       'connection', 'content-length', 'cookie', 'cookie2', 'host', 'origin', 'referer',
@@ -64,6 +64,67 @@ function requiresProxyForHeaders(source: StreamSource) {
 function hasHeadersThatNeedProxy(source: StreamSource) {
   return Object.keys(source.headers || {}).length > 0 &&
     ((!isHls(source) && !isDash(source)) || requiresProxyForHeaders(source));
+}
+
+function attachHlsPlayback(
+  video: HTMLVideoElement,
+  source: StreamSource,
+  onFatal: (message: string) => void,
+): Hls | null {
+  if (Hls.isSupported()) {
+    const hls = new Hls({
+      enableWorker: true,
+      startLevel: -1,
+      capLevelToPlayerSize: false,
+      maxBufferLength: 12,
+      maxMaxBufferLength: 30,
+      backBufferLength: 12,
+      manifestLoadingTimeOut: 8000,
+      fragLoadingTimeOut: 10000,
+      xhrSetup: (xhr: XMLHttpRequest) => {
+        for (const [name, raw] of Object.entries(source.headers || {})) {
+          const lower = name.toLowerCase();
+          if (!raw || ['origin', 'referer', 'cookie', 'host', 'user-agent', 'content-length'].includes(lower) ||
+              lower.startsWith('sec-') || lower.startsWith('proxy-')) continue;
+          try { xhr.setRequestHeader(name, String(raw)); } catch { /* Browser-managed header. */ }
+        }
+      },
+    });
+    hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(source.url));
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      const levels = hls.levels || [];
+      if (levels.length) {
+        const ranked = levels.map((level, index) => ({ index, height: level.height || 0, bitrate: level.bitrate || 0 }));
+        const middle = ranked.filter(level => level.height >= 1080 && level.height <= 1440);
+        const lower = ranked.filter(level => level.height > 0 && level.height < 1080);
+        const pool = middle.length ? middle : lower.length ? lower : ranked;
+        const preferred = pool.reduce((best, current) =>
+          current.height > best.height || (current.height === best.height && current.bitrate > best.bitrate) ? current : best, pool[0]);
+        const highest = ranked.reduce((best, current) =>
+          current.height > best.height || (current.height === best.height && current.bitrate > best.bitrate) ? current : best, ranked[0]);
+        hls.startLevel = preferred.index;
+        hls.loadLevel = preferred.index;
+        hls.autoLevelCapping = highest.index;
+      }
+      const english = hls.audioTracks.findIndex(track => isEnglishCode(track.lang || track.name));
+      if (english >= 0) hls.audioTrack = english;
+    });
+    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+      const english = hls.audioTracks.findIndex(track => isEnglishCode(track.lang || track.name));
+      if (english >= 0 && hls.audioTrack !== english) hls.audioTrack = english;
+    });
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (data.fatal) onFatal(data.details || data.type || 'HLS playback error');
+    });
+    hls.attachMedia(video);
+    return hls;
+  }
+  if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = source.url;
+    video.load();
+    return null;
+  }
+  throw new Error('HLS playback is not supported by this browser');
 }
 
 function isMobilePlayback() {
@@ -177,7 +238,7 @@ function mobileStartupBufferTarget(): number {
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const shakaRef = useRef<Awaited<ReturnType<typeof loadWithShaka>> | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
@@ -210,8 +271,6 @@ export default function App() {
   const noticeTimerRef = useRef<number | null>(null);
   const manualFailureHandlerRef = useRef<(() => void) | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
-  const audioVerifiedRef = useRef(false);
-  const pendingAudioPlayRef = useRef<(() => Promise<void>) | null>(null);
   const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
   const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
 
@@ -382,9 +441,9 @@ export default function App() {
         video.removeEventListener('error', manualFailureHandlerRef.current);
         manualFailureHandlerRef.current = null;
       }
-      const player = shakaRef.current;
-      shakaRef.current = null;
-      if (player) { try { await player.destroy(); } catch { /* continue cleanup */ } }
+      const hls = hlsRef.current;
+      hlsRef.current = null;
+      if (hls) { try { hls.destroy(); } catch { /* continue cleanup */ } }
       video.pause();
       video.removeAttribute('src');
       video.replaceChildren();
@@ -432,19 +491,17 @@ export default function App() {
       });
     };
 
-    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void, audioRetry = 0): Promise<boolean> => {
+    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void): Promise<boolean> => {
       const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
         ? { ...candidate, url: candidate.proxyUrl } : candidate;
-      audioVerifiedRef.current = false;
-      pendingAudioPlayRef.current = null;
       video.preload = 'auto';
       video.defaultMuted = false;
       video.volume = previousVolume;
       video.muted = false;
-      if (isHls(candidate) || isDash(candidate)) {
-        shakaRef.current = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
-          if (fatal) onFatal?.('Stream playback error: ' + message);
-        });
+      if (isHls(candidate)) {
+        hlsRef.current = attachHlsPlayback(video, playbackSource, message => onFatal?.('Stream playback error: ' + message));
+      } else if (isDash(candidate) && !video.canPlayType('application/dash+xml')) {
+        throw new Error('DASH is not supported by this browser without a DASH playback engine');
       } else {
         video.src = playbackSource.url;
         video.load();
@@ -453,64 +510,14 @@ export default function App() {
       enableNativeAudioTrack(video);
       await seekTo(position);
 
-      const verifyAfterPlay = async () => {
-        const hasAudio = await waitForDecodedAudio(video, () => {
-          try {
-            return Boolean(shakaRef.current?.getVariantTracks().some(track =>
-              track.active && track.audioId !== null && track.audioId !== undefined
-            ));
-          } catch { return false; }
-        });
-        if (!hasAudio || video.muted || video.volume <= 0) {
-          video.pause();
-          audioVerifiedRef.current = false;
-          throw new Error('No usable audio track was detected after playback started');
-        }
-        audioVerifiedRef.current = true;
-        pendingAudioPlayRef.current = null;
-        setAutoplayBlocked(false);
-        setPlaying(true);
-        return true;
-      };
-
       try {
         await video.play();
-        await verifyAfterPlay();
+        setAutoplayBlocked(false);
+        setPlaying(true);
       } catch (reason) {
         if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
-          // Keep the source loaded, but do not mark it as playing until the
-          // user gesture starts playback and the audio guard passes.
-          pendingAudioPlayRef.current = async () => {
-            try {
-              video.defaultMuted = false;
-              video.muted = false;
-              await video.play();
-              await verifyAfterPlay();
-              setBusy(false);
-              setError('');
-            } catch (audioError) {
-              video.pause();
-              audioVerifiedRef.current = false;
-              if (audioError instanceof Error &&
-                  audioError.message.includes('No usable audio track') && audioRetry < 1) {
-                await destroyCurrent();
-                await loadCandidate(candidate, position, onFatal, audioRetry + 1);
-                return;
-              }
-              await restorePrevious(
-                audioError instanceof Error ? audioError.message : 'Audio could not be verified',
-                video.currentTime || resumeAt
-              );
-            }
-          };
           setAutoplayBlocked(true);
           return false;
-        }
-        if (reason instanceof Error && reason.message.includes('No usable audio track')) {
-          if (audioRetry < 1) {
-            await destroyCurrent();
-            return loadCandidate(candidate, position, onFatal, audioRetry + 1);
-          }
         }
         throw reason;
       }
@@ -592,10 +599,10 @@ export default function App() {
         video.removeEventListener('error', activeVideoErrorHandler);
         activeVideoErrorHandler = null;
       }
-      const player = shakaRef.current;
-      shakaRef.current = null;
-      if (player) {
-        try { await player.destroy(); } catch { /* continue to next source */ }
+      const hls = hlsRef.current;
+      hlsRef.current = null;
+      if (hls) {
+        try { hls.destroy(); } catch { /* continue to next source */ }
       }
       video.pause();
       video.removeAttribute('src');
@@ -671,10 +678,8 @@ export default function App() {
       void start(best);
     };
 
-    const start = async (source: StreamSource, audioRetry = 0) => {
+    const start = async (source: StreamSource) => {
       const thisAttempt = ++attemptId;
-      audioVerifiedRef.current = false;
-      pendingAudioPlayRef.current = null;
       let failureHandled = false;
       const handleFailure = (reason: string) => {
         if (failureHandled || closed || thisAttempt !== attemptId) return;
@@ -703,28 +708,22 @@ export default function App() {
         };
         video.addEventListener('error', activeVideoErrorHandler);
 
-        if (isHls(source) || isDash(source)) {
-          const player = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
-            if (!fatal) return;
+        if (isHls(source)) {
+          hlsRef.current = attachHlsPlayback(video, playbackSource, message => {
             const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
               ? ' The MSA supplied request-header requirements but no proxy URL; browser restrictions may block this source.'
               : '';
             handleFailure('Stream playback error: ' + message + headerHint);
           });
-          if (closed || thisAttempt !== attemptId) {
-            await player.destroy();
-            return;
-          }
-          shakaRef.current = player;
+        } else if (isDash(source) && !video.canPlayType('application/dash+xml')) {
+          throw new Error('DASH is not supported by this browser without a DASH playback engine');
         } else {
-          // Progressive MP4/M4V, WebM and best-effort MKV use native playback.
-          // Native video cannot attach request headers, so use an MSA proxy
-          // whenever one was supplied for a source that declares headers.
+          // MP4/M4V, WebM and browser-supported native formats use the browser media pipeline.
           video.src = playbackSource.url;
           video.load();
         }
 
-        const playWhenReady = async (audioRetry = 0) => {
+        const playWhenReady = async () => {
           if (closed || thisAttempt !== attemptId) return;
           try {
             enableNativeAudioTrack(video);
@@ -735,46 +734,19 @@ export default function App() {
               return;
             }
             await video.play();
-            const hasAudio = await waitForDecodedAudio(video, () => {
-              try {
-                return Boolean(shakaRef.current?.getVariantTracks().some(track =>
-                  track.active && track.audioId !== null && track.audioId !== undefined
-                ));
-              } catch { return false; }
-            });
             if (closed || thisAttempt !== attemptId) return;
-            if (!hasAudio || video.muted || video.volume <= 0) {
-              video.pause();
-              audioVerifiedRef.current = false;
-              setPlaying(false);
-              if (audioRetry < 1) {
-                setBusy(true);
-                setAutoplayBlocked(false);
-                await clearActivePlayback();
-                if (!closed && thisAttempt === attemptId) void start(source, audioRetry + 1);
-              } else {
-                handleFailure('No usable audio track was detected after reloading this source.');
-              }
-              return;
-            }
-            audioVerifiedRef.current = true;
-            pendingAudioPlayRef.current = null;
             setAutoplayBlocked(false);
-                setPlaying(true);
+            setPlaying(true);
             setBusy(false);
             setError('');
           } catch (reason) {
             if (!closed) {
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                // Defer success until a user gesture starts playback and the
-                // same audio verification succeeds.
-                pendingAudioPlayRef.current = async () => {
-                  await playWhenReady(audioRetry);
-                };
                 setBusy(false);
                 setPlaying(false);
                 setAutoplayBlocked(true);
+                setError('');
               } else {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
@@ -785,9 +757,9 @@ export default function App() {
           }
         };
         if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-          await playWhenReady(audioRetry);
+          await playWhenReady();
         } else {
-          video.addEventListener('canplay', () => { void playWhenReady(audioRetry); }, { once: true });
+          video.addEventListener('canplay', () => { void playWhenReady(); }, { once: true });
         }
       } catch (reason) {
         if (closed) return;
@@ -898,9 +870,9 @@ export default function App() {
       connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
-      const player = shakaRef.current;
-      shakaRef.current = null;
-      if (player) void player.destroy();
+      const hls = hlsRef.current;
+      hlsRef.current = null;
+      if (hls) hls.destroy();
     };
   // The test intentionally uses a single fixed source-selection window.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -991,11 +963,6 @@ export default function App() {
     const video = videoRef.current;
     if (!video) return;
     video.volume = volume;
-    if (volume <= 0 && !video.paused) {
-      video.pause();
-      setPlaying(false);
-      setError('Playback paused because the player volume is muted. Increase the volume before resuming.');
-    }
   }, [volume]);
 
   const exit = () => {
@@ -1061,22 +1028,10 @@ export default function App() {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      if (volume <= 0) {
-        setError('Increase the player volume before starting playback.');
-        return;
-      }
       setOverlayMounted(false);
       video.defaultMuted = false;
       video.muted = false;
       setError('');
-      if (pendingAudioPlayRef.current) {
-        void pendingAudioPlayRef.current();
-        return;
-      }
-      if (!audioVerifiedRef.current) {
-        setError('Audio has not been verified for this source. Please wait for Lumina to retry it.');
-        return;
-      }
       void video.play().catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else { video.pause(); setOverlayMounted(true); }
   };
@@ -1095,7 +1050,6 @@ export default function App() {
         onPlaying={event => {
           event.currentTarget.defaultMuted = false;
           event.currentTarget.muted = false;
-          if (!audioVerifiedRef.current) return;
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
           // Resume a previously suspended audio context whenever playback
           // returns to the foreground; native mobile playback remains intact.
