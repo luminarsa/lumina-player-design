@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { AudioLines, Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
-import { detectAudioCapabilities, formatAudioCodecLabel, normalizeHlsAudioTracks, selectOptimalHlsAudioTrack, type AudioCapabilities, type HlsAudioTrackInfo } from './lib/audioCapabilities';
+import { Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
-import { languageDisplayName } from './lib/language';
 import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
@@ -85,7 +83,7 @@ export default function App() {
   const [volume, setVolume] = useState(1);
   const [sources, setSources] = useState<StreamSource[]>([]);
   const [subtitles] = useState<SubtitleTrack[]>([]);
-  const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
+  const [activeDockMenu, setActiveDockMenu] = useState<null | 'audioMode'>(null);
   const [overlayMounted, setOverlayMounted] = useState(false);
   const [tmdbTitle, setTmdbTitle] = useState('');
   const [meta, setMeta] = useState<{ overview: string; poster: string; backdrop: string; year: string; genre: string; rating: string; cast: string[]; episodeTitle: string; episodeOverview: string; numberOfSeasons?: number; numberOfEpisodes?: number }>({
@@ -101,10 +99,7 @@ export default function App() {
   const [sourceNotice, setSourceNotice] = useState('');
   const noticeTimerRef = useRef<number | null>(null);
   const manualFailureHandlerRef = useRef<(() => void) | null>(null);
-  const audioCapsRef = useRef<AudioCapabilities>({ ec3: false, ac3: false, ac4: false, aac51: false, opus51: false, aac: true, opus: true, maxChannels: 2 });
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
-  const manualAudioTrackRef = useRef(false);
-  const [audioTracks, setAudioTracks] = useState<HlsAudioTrackInfo[]>([]);
   const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
   const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
 
@@ -215,32 +210,6 @@ export default function App() {
 
   useEffect(() => () => { dspRef.current?.destroy(); dspRef.current = null; }, []);
 
-  const syncShakaAudioTracks = (player: any, autoSelect = false) => {
-    const tracks = (player?.getAudioTracks?.() || []) as any[];
-    if (!tracks.length) { setAudioTracks([]); return; }
-    const activeIndex = tracks.findIndex(track => track.active);
-    const normalized = normalizeHlsAudioTracks(tracks, activeIndex, audioCapsRef.current);
-    setAudioTracks(normalized);
-    if (autoSelect && !manualAudioTrackRef.current) {
-      const best = selectOptimalHlsAudioTrack(tracks, audioCapsRef.current, 'en');
-      if (best >= 0 && best !== activeIndex) {
-        try { player.selectAudioTrack(tracks[best]); } catch { /* keep Shaka's current track */ }
-        setAudioTracks(normalizeHlsAudioTracks(tracks, best, audioCapsRef.current));
-      }
-    }
-  };
-
-  useEffect(() => {
-    let active = true;
-    void detectAudioCapabilities().then(caps => {
-      if (!active) return;
-      audioCapsRef.current = caps;
-      const player = shakaRef.current as any;
-      if (player) syncShakaAudioTracks(player, true);
-    });
-    return () => { active = false; };
-  }, []);
-
   const ensureDspEngaged = (profile: AudioProfileId) => {
     const video = videoRef.current;
     if (!video) return;
@@ -256,19 +225,6 @@ export default function App() {
       void dspRef.current.resume();
       setDspStatus('active');
     } else setDspStatus('native-fallback');
-  };
-
-  const selectAudioTrack = (index: number) => {
-    const player = shakaRef.current as any;
-    const tracks = (player?.getAudioTracks?.() || []) as any[];
-    const track = tracks[index];
-    if (!player || !track || !isEnglishCode(String(track.language || track.lang || ''))) return;
-    try {
-      player.selectAudioTrack(track);
-      manualAudioTrackRef.current = true;
-      syncShakaAudioTracks(player, false);
-      setActiveDockMenu(null);
-    } catch { /* leave the current track active if Shaka rejects the selection */ }
   };
 
   const selectAudioProfile = (profile: AudioProfileId) => {
@@ -369,11 +325,7 @@ export default function App() {
           if (fatal) onFatal?.('Stream playback error: ' + message);
         });
         const shakaPlayer = shakaRef.current as any;
-        manualAudioTrackRef.current = false;
-        syncShakaAudioTracks(shakaPlayer, true);
-        shakaPlayer.addEventListener('trackschanged', () => syncShakaAudioTracks(shakaPlayer, true));
       } else {
-        setAudioTracks([]);
         video.src = playbackSource.url;
         video.load();
       }
@@ -910,22 +862,6 @@ export default function App() {
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
       {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
-      {!busy && activeDockMenu === 'sound' && (
-        <div className="menu sound-menu" role="dialog" aria-label="Sound Type">
-          <h3>Sound Type</h3>
-          <div className="language-list">
-            {audioTracks.some(track => isEnglishCode(track.lang)) ? audioTracks.filter(track => isEnglishCode(track.lang)).map(track => (
-              <button key={`${track.index}-${track.name}`} type="button" disabled={!track.supported} className={track.active ? 'selected' : ''} onClick={() => selectAudioTrack(track.index)}>
-                <span className="dock-menu-copy">
-                  <strong>{track.lang ? languageDisplayName(track.lang) : track.name} · {track.channelLabel}</strong>
-                  <small>{track.name} · {track.name.toLowerCase().includes('atmos') ? 'Dolby Atmos' : formatAudioCodecLabel(track.codec)}{track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}{!track.supported ? ' · Device unsupported' : ''}</small>
-                </span>
-                {track.active && <Check size={16} />}
-              </button>
-            )) : <div className="dock-menu-empty">{selected ? `${languageDisplayName(selected.languageCode || selected.language || 'und')} · Default stream audio active` : 'Default stream audio active'}</div>}
-          </div>
-        </div>
-      )}
       {!busy && activeDockMenu === 'audioMode' && (
         <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode">
           <h3>Audio Mode</h3>
@@ -938,8 +874,8 @@ export default function App() {
               </button>;
             })}
           </div>
-          {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Processing effects may be unavailable for this source or device.</p>}
-          <p className="dock-menu-note">Dolby and surround output depend on the source, browser, operating system and connected device. Spatial, Cinema and Dialogue modes process decoded audio and may prevent native bitstream passthrough. To restore the native audio route after using DSP, select Studio / Flat and reload the player.</p>
+          {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Audio enhancement effects may be unavailable for this source or device.</p>}
+          <p className="dock-menu-note">Enhancement modes process decoded audio. Studio Pass-Through adds no EQ or effects, but bit-perfect encoded bitstream passthrough cannot be guaranteed in browser playback.</p>
         </div>
       )}
       {!busy && <div className={'control-dock ' + (controlsVisible || activeDockMenu ? 'visible' : '')}>
@@ -948,7 +884,6 @@ export default function App() {
           <div className="control-group">
             <button aria-label={playing ? 'Pause' : 'Play'} onClick={handlePlayPause}>{playing ? <Pause /> : <Play />}</button>
             <button aria-label="Volume down" onClick={() => setVolume(value => Math.max(0, +(value - 0.1).toFixed(2)))}><VolumeX /></button>
-            <button aria-label="Sound type" aria-expanded={activeDockMenu === 'sound'} className={activeDockMenu === 'sound' ? 'dock-active' : ''} onClick={() => setActiveDockMenu(value => value === 'sound' ? null : 'sound')}><AudioLines /></button>
             <button aria-label="Volume up" onClick={() => setVolume(value => Math.min(1, +(value + 0.1).toFixed(2)))}><Volume2 /></button>
           </div>
           <div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + formatName(selected) : ''}</span>
