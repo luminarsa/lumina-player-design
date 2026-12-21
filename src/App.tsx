@@ -1963,14 +1963,61 @@ export default function App() {
         hls.current.currentLevel = highestHlsLevel.current;
         hls.current.nextLevel = highestHlsLevel.current;
         hls.current.loadLevel = highestHlsLevel.current;
+      }
+      return;
+    }
+
+    if (value.startsWith('hls:')) {
+      qualityModeRef.current = 'manual';
+      manualSourceSelectionPending.current = true;
+      setQuality(value);
+      const lvlIndex = Number(value.slice(4));
+      if (hls.current) {
+        hls.current.currentLevel = lvlIndex;
+        hls.current.nextLevel = lvlIndex;
+        hls.current.loadLevel = lvlIndex;
+      }
+      return;
+    }
+
+    if (value.startsWith('source:')) {
+      const targetId = value.slice(7);
+      const index = sources.findIndex(x => x.id === targetId);
+      if (index < 0) return;
+
+      const targetSource = sources[index];
+      if (!sourceMatchesLanguage(targetSource, 'en')) return;
+      failed.current.delete(targetId);
+      downgraded.current.delete(targetId);
+      hasDowngraded.current = false;
+      failedUrls.current.delete(targetSource.url);
+      (targetSource.candidateUrls || []).forEach(u => failedUrls.current.delete(u));
+      if (targetSource.fallbackUrl) failedUrls.current.delete(targetSource.fallbackUrl);
+
+      qualityModeRef.current = 'manual';
+      setQuality(value);
+      setErrorMessage('');
+      activeLanguageRef.current = 'en';
+
+      if (index !== active) {
+        manualSourceSelectionPending.current = true;
+        void handoffToSource(index, source?.id).then(switched => {
+          if (!switched) {
+            manualSourceSelectionPending.current = false;
+            setSourceFallbackNotice('That source could not be verified. Your current stream has been kept.');
+            if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
+            sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
+          }
+        });
+      } else if (hls.current && highestHlsLevel.current >= 0) {
+        hls.current.currentLevel = highestHlsLevel.current;
+        hls.current.nextLevel = highestHlsLevel.current;
+        hls.current.loadLevel = highestHlsLevel.current;
       } else {
         // The selected source is already active; do not reload it.
         setBusy(false);
       }
     }
-  };
-
-  const videoEvents:    }
   };
 
   const videoEvents: VideoHTMLAttributes<HTMLVideoElement> = {
