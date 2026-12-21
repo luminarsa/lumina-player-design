@@ -32,7 +32,7 @@ import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib
 import { DualDeckPlaybackEngine } from './lib/dualDeckPlayback';
 import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
-import { MAX_INITIAL_SOURCE_ATTEMPTS, nextStartupCandidate, rankStartupCandidates } from './lib/startupScheduler';
+import { MAX_INITIAL_SOURCE_ATTEMPTS, rankStartupCandidates } from './lib/startupScheduler';
 import type { StreamSource, SubtitleTrack } from './types';
 import { LuminaTelemetry } from './lib/telemetry';
 import PausedExperience from './PausedExperience';
@@ -557,9 +557,7 @@ export default function App() {
           );
       const fallbackRanked = ranked;
       const candidate = startupQueueActive
-        ? nextStartupCandidate(fallbackRanked.map(item => item.s), startupAttemptedIdsRef.current, item => sourceMatchesLanguage(item, targetLang))
-          ? fallbackRanked.find(item => item.s.id === nextStartupCandidate(fallbackRanked.map(entry => entry.s), startupAttemptedIdsRef.current, item => sourceMatchesLanguage(item, targetLang))?.id)
-          : undefined
+        ? fallbackRanked.find(item => !startupAttemptedIdsRef.current.has(item.s.id))
         : fallbackRanked[0];
       if (!candidate) {
         if (reason === 'error') {
