@@ -38,6 +38,11 @@ export function isMp4Url(url: string, mimeType?: string, sourceType?: string): b
   return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
+export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/matroska|x-matroska|mkv/i.test(sourceType || '') || /matroska|x-matroska/i.test(mimeType || '')) return true;
+  return /\\.mkv(?:[?#&\\s]|$)/i.test(url) || /\\.mkv(?:[?#&\\s]|$)/i.test(safeDecode(url));
+}
+
 function cleanServerName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Server';
@@ -255,11 +260,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const declaredMime = str(
       variant.mime_type || variant.mimeType || details.mime_type || details.mimeType
     );
-    const sourceType = isMp4Url(url, declaredMime, declaredType)
-      ? 'mp4'
-      : isHlsUrl(url, declaredMime, declaredType)
-        ? 'hls'
-        : declaredType || 'unknown';
+    const sourceType = isHlsUrl(url, declaredMime, declaredType)
+      ? 'hls'
+      : isMkvUrl(url, declaredMime, declaredType)
+        ? 'mkv'
+        : 'unsupported';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -298,8 +303,8 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       urlKind,
       mimeType: sourceType === 'hls'
         ? 'application/vnd.apple.mpegurl'
-        : sourceType === 'mp4'
-          ? (declaredMime.startsWith('video/') ? declaredMime : 'video/mp4')
+        : sourceType === 'mkv'
+          ? 'video/x-matroska'
           : declaredMime,
       headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
     });
