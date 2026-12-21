@@ -161,8 +161,8 @@ export class DualDeckPlaybackEngine {
         maxBufferLength: 20,
         maxMaxBufferLength: 40,
         backBufferLength: 15,
-        manifestLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 10000,
+        manifestLoadingTimeOut: 5000,
+        fragLoadingTimeOut: 7000,
         xhrSetup: (xhr: XMLHttpRequest) => {
           for (const [name, raw] of Object.entries(source.headers || {})) {
             const lower = name.toLowerCase();
