@@ -830,7 +830,6 @@ export default function App() {
       closed = true;
       window.clearTimeout(collectionTimer);
       if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
-      if (audioProbeTimer !== null) window.clearTimeout(audioProbeTimer);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('stalled', onWaiting);
       video.removeEventListener('playing', onPlayingStable);
@@ -1092,7 +1091,7 @@ export default function App() {
           <button type="button" onClick={enableMobileAudio}><Volume2 size={18} /> Enable sound</button>
         </div>
       )}
-      {sourceNotice && <div className={sourceNotice === 'Current source has no audio, finding alternative' ? 'source-fallback-notice audio-track-fallback' : 'source-fallback-notice'} role="status" aria-live="polite">{sourceNotice}</div>}
+      {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
       {!busy && activeDockMenu === 'audioMode' && (
         <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode">
