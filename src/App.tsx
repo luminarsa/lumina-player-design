@@ -556,7 +556,8 @@ export default function App() {
           const proxySources = sourceList.filter(source => Boolean(source.proxyUrl)).length;
           setSourceSummary([...counts, `Headers ${headerSources}`, `Proxy URLs ${proxySources}`].join(' · '));
         }
-        if (message.type === 'complete') chooseBest();
+        // The six-second collection timer selects the best source, even if
+        // the MSA sends its completion event earlier.
       };
       // Keep the complete six-second collection window even if the MSA
       // signals completion or closes early, so late high-quality sources count.
@@ -659,13 +660,21 @@ export default function App() {
         handlePlayPause();
         return;
       }
-      if (isOk && !focusedControl) {
-        event.preventDefault();
-        if (overlayMounted) {
-          const resume = document.querySelector<HTMLButtonElement>('.paused-overlay .paused-primary');
-          if (resume) { resume.focus(); resume.click(); }
-          else handlePlayPause();
-        } else handlePlayPause();
+      if (isOk) {
+        const remoteOk = ['Select', 'OK'].includes(event.key) || event.keyCode === 23 || event.keyCode === 66;
+        if (focusedControl && remoteOk) {
+          event.preventDefault();
+          active?.click();
+          return;
+        }
+        if (!focusedControl) {
+          event.preventDefault();
+          if (overlayMounted) {
+            const resume = document.querySelector<HTMLButtonElement>('.paused-overlay .paused-primary');
+            if (resume) { resume.focus(); resume.click(); }
+            else handlePlayPause();
+          } else handlePlayPause();
+        }
       }
     };
     window.addEventListener('keydown', onPlaybackKeys, true);
