@@ -309,7 +309,7 @@ export class DualDeckPlaybackEngine {
    * Load and verify a candidate on the inactive deck. The active deck is not
    * paused, muted, sought, or otherwise modified by this operation.
    */
-  async prepareStandby(source: StreamSource, position: number, preferredAudioLanguage = 'en'): Promise<DeckProbeResult> {
+  async prepareStandby(source: StreamSource, position: number, preferredAudioLanguage = 'en', timeoutMs?: number): Promise<DeckProbeResult> {
     if (this.disposed) throw new Error('Playback engine has been disposed');
     const deckId = this.other(this.activeId);
     const deck = this.decks[deckId];
@@ -421,7 +421,7 @@ export class DualDeckPlaybackEngine {
       video.addEventListener('playing', onPlaying);
       video.addEventListener('progress', onProgress);
       video.addEventListener('error', onError);
-      timeout = window.setTimeout(() => finish(false, 'Standby verification timed out'), this.timeoutMs);
+      timeout = window.setTimeout(() => finish(false, 'Standby verification timed out'), Math.max(1, timeoutMs ?? this.timeoutMs));
       seekAndPlay();
     });
 
