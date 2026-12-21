@@ -416,7 +416,7 @@ export default function App() {
       sourceHandoffInFlight.current = true;
       try {
         sourceTransitionPendingRef.current = true;
-        const candidates = [...new Set([target.url, target.fallbackUrl || '', ...(target.candidateUrls || [])].filter(Boolean))].slice(0, 3);
+        const candidates = [...new Set([target.url, target.fallbackUrl || '', target.directUrl || '', target.proxyUrl || '', ...(target.candidateUrls || [])].filter(Boolean))].slice(0, 5);
         let probe: Awaited<ReturnType<DualDeckPlaybackEngine['prepareStandby']>> | null = null;
         let selectedUrl = target.url;
         for (const candidateUrl of candidates) {
@@ -434,7 +434,7 @@ export default function App() {
         const promotedVideo = await engine.commitStandby(wasPlaying);
         if (selectedUrl !== target.url) {
           setSources(prev => prev.map((item, index) => index === targetIndex
-            ? { ...item, url: selectedUrl, fallbackUrl: '', candidateUrls: [selectedUrl] }
+            ? { ...item, url: selectedUrl, fallbackUrl: selectedUrl === target.directUrl ? (target.proxyUrl || '') : (target.directUrl || ''), candidateUrls: target.candidateUrls || [target.directUrl || '', target.proxyUrl || ''].filter(Boolean) }
             : item));
         }
         promotedVideo.volume = volume;
@@ -1088,7 +1088,7 @@ export default function App() {
 
       failedUrls.current.add(source.url);
       sourceSwitchPosition.current = v.currentTime || 0;
-      const nextCandidate = [source.fallbackUrl || '', ...(source.candidateUrls || [])].find(
+      const nextCandidate = [source.fallbackUrl || '', source.proxyUrl || '', source.directUrl || '', ...(source.candidateUrls || [])].find(
         u => !!u && !failedUrls.current.has(u)
       );
       if (nextCandidate) {
