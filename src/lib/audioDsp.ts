@@ -116,6 +116,7 @@ export class AdaptiveAudioDsp {
     this.currentProfile = profile;
     if (this.video === video && this.ctx && this.source) {
       if (this.nativeFallback) {
+        this.applyProfileInstant(profile);
         void this.resume();
         return false;
       }
