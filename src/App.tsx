@@ -55,6 +55,10 @@ function requiresProxyForHeaders(source: StreamSource) {
     name.startsWith('sec-') || name.startsWith('proxy-')
   );
 }
+function hasHeadersThatNeedProxy(source: StreamSource) {
+  return Object.keys(source.headers || {}).length > 0 &&
+    ((!isHls(source) && !isDash(source)) || requiresProxyForHeaders(source));
+}
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -123,7 +127,10 @@ export default function App() {
           const player = await loadWithShaka(video, playbackSource, message => {
             if (!closed) {
               setBusy(false);
-              setError('Stream playback error: ' + message);
+              const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
+                ? ' The MSA supplied request-header requirements but no proxy URL; browser restrictions may block this source.'
+                : '';
+              setError('Stream playback error: ' + message + headerHint);
             }
           });
           if (closed) {
@@ -152,7 +159,7 @@ export default function App() {
                 setAutoplayBlocked(true);
                 setError('');
               } else {
-                const headerHint = Object.keys(source.headers || {}).length && !source.proxyUrl
+                const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
                   : '';
                 setError('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
@@ -168,7 +175,7 @@ export default function App() {
       } catch (reason) {
         if (closed) return;
         setBusy(false);
-        const headerHint = Object.keys(source.headers || {}).length && !source.proxyUrl
+        const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
           ? ' The source declares request headers, but no proxy URL was supplied; browser restrictions may prevent playback.'
           : '';
         setError('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
