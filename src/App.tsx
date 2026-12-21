@@ -296,7 +296,14 @@ export default function App() {
       }
       await waitForReady();
       await seekTo(position);
-      await video.play();
+      try { await video.play(); }
+      catch (reason) {
+        if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
+          video.muted = true;
+          await video.play();
+          setAutoplayBlocked(false);
+        } else throw reason;
+      }
       if ('requestVideoFrameCallback' in video) {
         await new Promise<void>(resolve => {
           const timer = window.setTimeout(resolve, 1200);
