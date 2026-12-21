@@ -23,7 +23,7 @@ function isHls(source: StreamSource) {
   return /hls|mpegurl|m3u8/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
 function isSupportedTestFormat(source: StreamSource) {
-  return isHls(source) || isMkv(source);
+  return isHls(source) || isMkv(source) || isDashSource(source.url, source.mimeType, source.sourceType);
 }
 
 export default function App() {
@@ -32,6 +32,7 @@ export default function App() {
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [selected, setSelected] = useState<StreamSource | null>(null);
   const [sourceCount, setSourceCount] = useState(0);
   const [quality, setQuality] = useState('');
@@ -62,7 +63,7 @@ export default function App() {
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
-        setError('No HLS or MKV sources were returned within the 6-second source window.');
+        setError('No HLS, DASH or MKV sources were returned within the 6-second source window.');
         return;
       }
       selectedOnce = true;
@@ -81,9 +82,12 @@ export default function App() {
         video.volume = volume;
         video.muted = false;
 
-        if (isHls(source)) {
+        if (isHls(source) || isDashSource(source.url, source.mimeType, source.sourceType)) {
           const player = await loadWithShaka(video, source, message => {
-            if (!closed) setError('HLS playback error: ' + message);
+            if (!closed) {
+              setBusy(false);
+              setError('Stream playback error: ' + message);
+            }
           });
           if (closed) {
             await player.destroy();
@@ -101,10 +105,17 @@ export default function App() {
           if (closed) return;
           try {
             await video.play();
-          } catch {
+            if (!closed) setAutoplayBlocked(false);
+          } catch (reason) {
             if (!closed) {
               setBusy(false);
-              setError('The source loaded, but the browser did not allow playback to start. Press Play to retry.');
+              const name = reason instanceof DOMException ? reason.name : '';
+              if (name === 'NotAllowedError') {
+                setAutoplayBlocked(true);
+                setError('');
+              } else {
+                setError('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)));
+              }
             }
           }
         };
@@ -116,7 +127,7 @@ export default function App() {
       } catch (reason) {
         if (closed) return;
         setBusy(false);
-        setError(reason instanceof Error ? reason.message : 'The selected source could not be loaded.');
+        setError('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)));
       }
     };
 
@@ -184,7 +195,7 @@ export default function App() {
   const toggle = () => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused) void video.play().catch(() => setError('Playback could not be started.'));
+    if (video.paused) void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     else video.pause();
   };
   const fmt = (value: number) => Number.isFinite(value)
@@ -206,15 +217,16 @@ export default function App() {
         onClick={toggle}
       />
       {!busy && !error && controls && <header className="topbar"><div className="brand">LUMINA</div><div className="media-title">{title}</div></header>}
-      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Finding the best available source…</span><small>{sourceCount} HLS/MKV sources found · 6-second selection window</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      {busy && <div className="center-state loading-state"><LoaderCircle className="spin" size={38} /><span>Finding the best available source…</span><small>{sourceCount} HLS/DASH/MKV sources found · 6-second selection window</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
       {error && !busy && <div className="center-state error"><span>{error}</span><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={toggle}><Play size={17} /> Play</button></div>}
       {!busy && !error && <div className={'control-dock ' + (controls ? 'visible' : '')}>
         <div className="timeline"><span>{fmt(clock)}</span><input aria-label="Seek" type="range" min="0" max={duration || 100} value={Math.min(clock, duration || 100)} onChange={event => { if (videoRef.current) videoRef.current.currentTime = Number(event.target.value); }} /><span>{fmt(duration)}</span></div>
         <div className="control-row"><div className="control-group">
           <button aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>{playing ? <Pause /> : <Play />}</button>
           <button aria-label="Volume down" onClick={() => setVolume(value => Math.max(0, value - 0.1))}><VolumeX /></button>
           <button aria-label="Volume up" onClick={() => setVolume(value => Math.min(1, value + 0.1))}><Volume2 /></button>
-        </div><div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + (isHls(selected) ? 'HLS' : 'MKV') : ''}</span><button aria-label="Exit player" onClick={exit}><LogOut /></button></div></div>
+        </div><div className="control-group"><span className="audio-mode-badge">{selected ? formatQualityLabel(qualityRank(quality)) + ' · ' + (isHls(selected) ? 'HLS' : isDashSource(selected.url, selected.mimeType, selected.sourceType) ? 'DASH' : 'MKV') : ''}</span><button aria-label="Exit player" onClick={exit}><LogOut /></button></div></div>
       </div>}
     </main>
   );
