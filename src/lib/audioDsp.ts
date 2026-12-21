@@ -10,7 +10,7 @@ export interface AudioProfileDefinition {
 export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   {
     id: 'spatial20',
-    label: '2.0 Spatial (Default)',
+    label: '2.0 Spatial',
     shortLabel: '2.0 Spatial',
     description: 'Wider stereo soundstage with centered dialogue.',
   },
@@ -40,7 +40,8 @@ export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   },
 ];
 
-const STORAGE_KEY = 'lumina_audio_profile_v2';
+// v3 starts in native browser audio mode; prior saved DSP profiles are not auto-restored.
+const STORAGE_KEY = 'lumina_audio_profile_v3';
 
 export function loadSavedAudioProfile(): AudioProfileId {
   try {
@@ -51,7 +52,7 @@ export function loadSavedAudioProfile(): AudioProfileId {
   } catch {
     // Ignore storage restriction errors
   }
-  return 'spatial20';
+  return 'studio';
 }
 
 export function saveAudioProfile(profile: AudioProfileId): void {
@@ -167,7 +168,10 @@ export class AdaptiveAudioDsp {
       source.connect(inputGain);
       this.directRouteActive = true;
       this.dspGraphReady = true;
-      this.contextStateHandler = () => this.activateDspRoute();
+      this.contextStateHandler = () => {
+        if (ctx?.state === 'running') this.activateDspRoute();
+        else this.activateNativeRoute();
+      };
       ctx.addEventListener('statechange', this.contextStateHandler);
       this.inputGain = inputGain;
       this.limiter = limiter;
@@ -462,11 +466,25 @@ export class AdaptiveAudioDsp {
     this.syncDestinationChannels();
   }
 
+  private activateNativeRoute(): void {
+    if (!this.ctx || !this.source || this.directRouteActive) return;
+    try {
+      // If Web Audio is suspended/interrupted, restore the direct route before
+      // relying on the optional DSP graph again.
+      this.source.connect(this.ctx.destination);
+      this.directRouteActive = true;
+      this.nativeFallback = true;
+    } catch {
+      // Keep the current graph untouched if the browser rejects reconnection.
+      this.nativeFallback = true;
+    }
+  }
+
   private activateDspRoute(): void {
     if (!this.ctx || !this.source || !this.dspGraphReady || this.ctx.state !== 'running') return;
     if (this.directRouteActive) {
       try {
-        // Only remove the safety route after the enhanced graph can render.
+        // Switch only after the optional DSP graph is ready and running.
         this.source.disconnect(this.ctx.destination);
         this.directRouteActive = false;
       } catch {
