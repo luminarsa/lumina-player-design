@@ -403,7 +403,7 @@ export default function App() {
       const nextIndex = activeCandidateIndex + 1;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
-        setError(`All ${candidateQueue.length} available source(s) failed. Last error: ${reason}`);
+        setError('Movie is not Yet Availabel on Lumina');
         return;
       }
       activeCandidateIndex = nextIndex;
@@ -431,9 +431,7 @@ export default function App() {
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
-        setError(sourceList.length === 0
-          ? 'The MSA returned no usable source URLs within the 6-second source window.'
-          : `The MSA returned ${sourceList.length} source(s), but none used a supported format. Supported formats: HLS, DASH, MP4, M4V, WebM and MKV. Reported types: ${[...new Set(sourceList.map(source => source.mimeType || source.sourceType || 'unknown'))].join(', ')}.`);
+        setError('Movie is not Yet Availabel on Lumina');
         return;
       }
       selectedOnce = true;
@@ -630,6 +628,11 @@ export default function App() {
   }, [volume]);
 
   const exit = () => {
+    // The host platform listens for fullscreenchange to close the player.
+    // Exit fullscreen first, then send the explicit close signal as a fallback.
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch { /* the parent host may own the fullscreen element */ }
     window.parent.postMessage({ type: 'LUMINA_PLAYER_EXIT' }, parentOrigin);
     window.dispatchEvent(new CustomEvent('lumina-player-exit'));
   };
@@ -762,7 +765,15 @@ export default function App() {
           <small>{returnedSourceCount} source(s) received · {sourceCount} supported</small>
           <small>{sourceSummary}</small><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>
         </div></div>}
-      {error && !busy && <div className="center-state error"><span>{error}</span><button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button></div>}
+      {error && !busy && <div className="center-state error">
+        <span>{error}</span>
+        {error === 'Movie is not Yet Availabel on Lumina' ? (
+          <div className="unavailable-actions">
+            <button className="unavailable-retry" onClick={() => window.location.reload()}>Try Again</button>
+            <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>
+          </div>
+        ) : <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>}
+      </div>}
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
       {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
