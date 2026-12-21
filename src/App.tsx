@@ -557,14 +557,22 @@ export default function App() {
       video.load();
     };
 
+    const unavailableMessage = mediaType === 'tv'
+      ? `Episode ${episode} is not yet available on Lumina`
+      : 'Movie is not yet available on Lumina';
+
     const tryNextSource = async (reason: string, failedAttempt: number) => {
       if (closed || manualSwitchRef.current || failedAttempt !== attemptId) return;
       const nextIndex = activeCandidateIndex + 1;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
-        setError('Movie is not yet available on Lumina');
+        setError(unavailableMessage);
         return;
       }
+      // Tell the viewer why playback is changing before the next source loads.
+      showSourceNotice(nextIndex === 1
+        ? 'Primary Server Failed, Trying alternative'
+        : 'Alternative Server Failed, Trying another alternative');
       activeCandidateIndex = nextIndex;
       const next = candidateQueue[nextIndex];
       setBusy(true);
@@ -591,7 +599,7 @@ export default function App() {
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
-        setError('Movie is not yet available on Lumina');
+        setError(unavailableMessage);
         return;
       }
       selectedOnce = true;
@@ -607,7 +615,10 @@ export default function App() {
             qualityRank(a.quality || a.advertisedQuality) - qualityRank(b.quality || b.advertisedQuality)
           )[0]
         : candidates[0];
-      activeCandidateIndex = Math.max(0, candidates.findIndex(source => source.id === best.id));
+      // Put the selected best candidate first, then preserve all other viable
+      // candidates as fallbacks so a failed primary never skips earlier entries.
+      candidateQueue = [best, ...candidates.filter(source => source.id !== best.id)];
+      activeCandidateIndex = 0;
       activeSourceRef.current = best;
       setSelected(best);
       setQuality(best.quality || 'Unknown');
@@ -898,7 +909,7 @@ export default function App() {
   }, [busy]);
 
   useEffect(() => {
-    if (error !== 'Movie is not yet available on Lumina') return;
+    if (!error.endsWith('is not yet available on Lumina')) return;
     const focusRetry = () => document.querySelector<HTMLButtonElement>('.unavailable-actions .unavailable-retry')?.focus();
     const frame = window.requestAnimationFrame(focusRetry);
     return () => window.cancelAnimationFrame(frame);
@@ -1060,7 +1071,7 @@ export default function App() {
         </div></div>}
       {error && !busy && <div className="center-state error">
         <span>{error}</span>
-        {error === 'Movie is not yet available on Lumina' ? (
+        {error.endsWith('is not yet available on Lumina') ? (
           <div className="unavailable-actions">
             <button className="unavailable-retry" onClick={() => window.location.reload()}>Try Again</button>
             <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>
