@@ -50,7 +50,7 @@ export async function loadMedia(
     return await response.json() as AggregatorResponse;
   } catch (error) {
     if (requestController.signal.aborted && !signal.aborted) {
-      throw new Error('Media Source Aggregator request timed out after 12 seconds');
+      throw new Error('Media Source Aggregator request timed out after 10 seconds');
     }
     throw error;
   } finally {
