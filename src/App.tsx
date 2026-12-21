@@ -7,6 +7,7 @@ import { normalizeResolverResult } from './lib/normalize';
 import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
 import { qualityRank, formatQualityLabel } from './lib/quality';
 import { isEnglishCode } from './lib/language';
+import { waitForDecodedAudio } from './lib/audioGuard';
 import type { StreamSource, SubtitleTrack } from './types';
 import PausedExperience from './PausedExperience';
 
@@ -209,6 +210,8 @@ export default function App() {
   const noticeTimerRef = useRef<number | null>(null);
   const manualFailureHandlerRef = useRef<(() => void) | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
+  const audioVerifiedRef = useRef(false);
+  const pendingAudioPlayRef = useRef<(() => Promise<void>) | null>(null);
   const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
   const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
 
@@ -429,9 +432,11 @@ export default function App() {
       });
     };
 
-    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void): Promise<boolean> => {
+    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void, audioRetry = 0): Promise<boolean> => {
       const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
         ? { ...candidate, url: candidate.proxyUrl } : candidate;
+      audioVerifiedRef.current = false;
+      pendingAudioPlayRef.current = null;
       video.preload = 'auto';
       video.defaultMuted = false;
       video.volume = previousVolume;
@@ -447,29 +452,65 @@ export default function App() {
       await waitForReady();
       enableNativeAudioTrack(video);
       await seekTo(position);
-      await waitForBufferedAhead(video, mobileStartupBufferTarget(), 22000);
+
+      const verifyAfterPlay = async () => {
+        const hasAudio = await waitForDecodedAudio(video, () => {
+          try {
+            return Boolean(shakaRef.current?.getVariantTracks().some(track =>
+              track.active && track.audioId !== null && track.audioId !== undefined
+            ));
+          } catch { return false; }
+        });
+        if (!hasAudio || video.muted || video.volume <= 0) {
+          video.pause();
+          audioVerifiedRef.current = false;
+          throw new Error('No usable audio track was detected after playback started');
+        }
+        audioVerifiedRef.current = true;
+        pendingAudioPlayRef.current = null;
+        setAutoplayBlocked(false);
+        if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+        setPlaying(true);
+        return true;
+      };
+
       try {
         await video.play();
-        setAutoplayBlocked(false);
+        await verifyAfterPlay();
       } catch (reason) {
         if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
-          // Do not silently continue muted. Wait for an explicit Play gesture.
+          // Keep the source loaded, but do not mark it as playing until the
+          // user gesture starts playback and the audio guard passes.
+          pendingAudioPlayRef.current = async () => {
+            try {
+              video.defaultMuted = false;
+              video.muted = false;
+              await video.play();
+              await verifyAfterPlay();
+              setBusy(false);
+              setError('');
+            } catch (audioError) {
+              video.pause();
+              audioVerifiedRef.current = false;
+              await restorePrevious(
+                audioError instanceof Error ? audioError.message : 'Audio could not be verified',
+                video.currentTime || resumeAt
+              );
+            }
+          };
           setAutoplayBlocked(true);
           return false;
         }
+        if (reason instanceof Error && reason.message.includes('No usable audio track')) {
+          if (audioRetry < 1) {
+            await destroyCurrent();
+            return loadCandidate(candidate, position, onFatal, audioRetry + 1);
+          }
+        }
         throw reason;
-      }
-      if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-      if ('requestVideoFrameCallback' in video) {
-        await new Promise<void>(resolve => {
-          const timer = window.setTimeout(resolve, 1200);
-          (video as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number })
-            .requestVideoFrameCallback(() => { window.clearTimeout(timer); resolve(); });
-        });
       }
       return true;
     };
-
     let restoring = false;
     const restorePrevious = async (reason: string, position = video.currentTime || resumeAt) => {
       if (restoring) return;
@@ -625,8 +666,10 @@ export default function App() {
       void start(best);
     };
 
-    const start = async (source: StreamSource) => {
+    const start = async (source: StreamSource, audioRetry = 0) => {
       const thisAttempt = ++attemptId;
+      audioVerifiedRef.current = false;
+      pendingAudioPlayRef.current = null;
       let failureHandled = false;
       const handleFailure = (reason: string) => {
         if (failureHandled || closed || thisAttempt !== attemptId) return;
@@ -676,8 +719,8 @@ export default function App() {
           video.load();
         }
 
-        const playWhenReady = async () => {
-          if (closed) return;
+        const playWhenReady = async (audioRetry = 0) => {
+          if (closed || thisAttempt !== attemptId) return;
           try {
             enableNativeAudioTrack(video);
             const bufferedAhead = await waitForBufferedAhead(video, mobileStartupBufferTarget(), 20000, () => closed || thisAttempt !== attemptId);
@@ -687,22 +730,47 @@ export default function App() {
               return;
             }
             await video.play();
-            if (!closed) {
-              setAutoplayBlocked(false);
-              if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-              // A missing audio signal is not enough to reject a source:
-              // browser decoders and AudioContext can initialize after video.
-              // The DSP keeps native audio routed until its context is running.
+            const hasAudio = await waitForDecodedAudio(video, () => {
+              try {
+                return Boolean(shakaRef.current?.getVariantTracks().some(track =>
+                  track.active && track.audioId !== null && track.audioId !== undefined
+                ));
+              } catch { return false; }
+            });
+            if (closed || thisAttempt !== attemptId) return;
+            if (!hasAudio || video.muted || video.volume <= 0) {
+              video.pause();
+              audioVerifiedRef.current = false;
+              setPlaying(false);
+              if (audioRetry < 1) {
+                setBusy(true);
+                setAutoplayBlocked(false);
+                await clearActivePlayback();
+                if (!closed && thisAttempt === attemptId) void start(source, audioRetry + 1);
+              } else {
+                handleFailure('No usable audio track was detected after reloading this source.');
+              }
+              return;
             }
+            audioVerifiedRef.current = true;
+            pendingAudioPlayRef.current = null;
+            setAutoplayBlocked(false);
+            if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+            setPlaying(true);
+            setBusy(false);
+            setError('');
           } catch (reason) {
             if (!closed) {
-              setBusy(false);
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                // The browser blocked audible autoplay. Keep the video unmuted
-                // and let the normal Play control retry inside a user gesture.
+                // Defer success until a user gesture starts playback and the
+                // same audio verification succeeds.
+                pendingAudioPlayRef.current = async () => {
+                  await playWhenReady(audioRetry);
+                };
+                setBusy(false);
+                setPlaying(false);
                 setAutoplayBlocked(true);
-                setError('');
               } else {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
@@ -713,9 +781,9 @@ export default function App() {
           }
         };
         if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-          await playWhenReady();
+          await playWhenReady(audioRetry);
         } else {
-          video.addEventListener('canplay', () => { void playWhenReady(); }, { once: true });
+          video.addEventListener('canplay', () => { void playWhenReady(audioRetry); }, { once: true });
         }
       } catch (reason) {
         if (closed) return;
@@ -919,6 +987,11 @@ export default function App() {
     const video = videoRef.current;
     if (!video) return;
     video.volume = volume;
+    if (volume <= 0 && !video.paused) {
+      video.pause();
+      setPlaying(false);
+      setError('Playback paused because the player volume is muted. Increase the volume before resuming.');
+    }
   }, [volume]);
 
   const exit = () => {
@@ -930,15 +1003,7 @@ export default function App() {
     window.parent.postMessage({ type: 'LUMINA_PLAYER_EXIT' }, parentOrigin);
     window.dispatchEvent(new CustomEvent('lumina-player-exit'));
   };
-  const toggle = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.paused) {
-      video.defaultMuted = false;
-      video.muted = false;
-      void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
-    } else video.pause();
-  };
+  const toggle = () => handlePlayPause();
   const fmt = (value: number) => Number.isFinite(value)
     ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0')
     : '0:00';
@@ -992,10 +1057,23 @@ export default function App() {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
+      if (volume <= 0) {
+        setError('Increase the player volume before starting playback.');
+        return;
+      }
       setOverlayMounted(false);
       video.defaultMuted = false;
       video.muted = false;
-      void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
+      setError('');
+      if (pendingAudioPlayRef.current) {
+        void pendingAudioPlayRef.current();
+        return;
+      }
+      if (!audioVerifiedRef.current) {
+        setError('Audio has not been verified for this source. Please wait for Lumina to retry it.');
+        return;
+      }
+      void video.play().catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else { video.pause(); setOverlayMounted(true); }
   };
   const handleEpisodeSelection = (item: { season_number: number; episode_number: number }) => {
@@ -1013,6 +1091,7 @@ export default function App() {
         onPlaying={event => {
           event.currentTarget.defaultMuted = false;
           event.currentTarget.muted = false;
+          if (!audioVerifiedRef.current) return;
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
           // Resume a previously suspended audio context whenever playback
           // returns to the foreground; native mobile playback remains intact.
