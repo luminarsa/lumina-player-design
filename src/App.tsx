@@ -1128,6 +1128,12 @@ export default function App() {
         setHlsAudioTracks([]);
         return;
       }
+      // If a manifest exposes alternate audio tracks but none is explicitly
+      // English, reject this source rather than silently playing another language.
+      if (!tracks.some(track => isEnglishCode(track.lang))) {
+        tryFallbackOrFailover();
+        return;
+      }
       if (autoSelectOptimal && manualHlsAudioTrack.current === null) {
         const optimal = selectOptimalHlsAudioTrack(
           tracks,
@@ -1490,7 +1496,8 @@ export default function App() {
   const selectHlsAudioTrack = (index: number) => {
     unlock();
     const h = hls.current;
-    if (!h || !h.audioTracks?.[index]) return;
+    const selectedTrack = hlsAudioTracks.find(track => track.index === index);
+    if (!h || !h.audioTracks?.[index] || !selectedTrack || !isEnglishCode(selectedTrack.lang)) return;
     manualHlsAudioTrack.current = index;
     h.audioTrack = index;
     setHlsAudioTracks(normalizeHlsAudioTracks(h.audioTracks, index, audioCapsRef.current));
@@ -2243,7 +2250,7 @@ export default function App() {
           <h3>Sound Type</h3>
           <div className="language-list">
             {hlsAudioTracks.length > 0 ? (
-              hlsAudioTracks.map(track => (
+              hlsAudioTracks.filter(track => isEnglishCode(track.lang)).map(track => (
                 <button
                   key={`${track.index}-${track.name}`}
                   type="button"
