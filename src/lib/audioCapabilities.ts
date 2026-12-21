@@ -62,9 +62,7 @@ export function detectAudioCapabilities(): Promise<AudioCapabilities> {
   if (cachedCapabilities) return cachedCapabilities;
 
   cachedCapabilities = (async () => {
-    if (typeof navigator === 'undefined' || !navigator.mediaCapabilities?.decodingInfo) {
-      return DEFAULT_CAPABILITIES;
-    }
+    if (typeof navigator === 'undefined') return DEFAULT_CAPABILITIES;
     const [ec3_6, ec3_2, ac3_6, ac3_2, ac4_6, aac_6, opus_6, aac_2, opus_2] = await Promise.all([
       queryDecoding('audio/mp4; codecs="ec-3"', '6'),
       queryDecoding('audio/mp4; codecs="ec-3"', '2'),
@@ -80,7 +78,7 @@ export function detectAudioCapabilities(): Promise<AudioCapabilities> {
     const ec3 = ec3_6 || ec3_2;
     const ac3 = ac3_6 || ac3_2;
     const ac4 = ac4_6;
-    const maxChannels = ec3_6 || ac4_6 || aac_6 || opus_6 ? 6 : 2;
+    const maxChannels = ec3_6 || ac3_6 || ac4_6 || aac_6 || opus_6 ? 6 : 2;
 
     return {
       ec3,
@@ -102,7 +100,7 @@ function parseChannelsFromTrack(track: any): number {
   const numeric = Number.parseInt(rawChannels, 10);
   if (Number.isFinite(numeric) && numeric > 0) return numeric;
 
-  const text = `${track?.name || ''} ${track?.attrs?.CHANNELS || ''} ${track?.groupId || ''}`;
+  const text = `${track?.name || ''} ${track?.label || ''} ${track?.attrs?.CHANNELS || ''} ${track?.groupId || ''}`;
   if (/7\.1|8ch/i.test(text)) return 8;
   if (/5\.1|6ch|surround|dolby|atmos|dd\+|ddp|ec-?3|ac-?4/i.test(text)) return 6;
   return 2;
@@ -110,8 +108,9 @@ function parseChannelsFromTrack(track: any): number {
 
 function parseCodecFromTrack(track: any): string {
   const raw = String(track?.audioCodec || track?.codecs || track?.attrs?.CODECS || '').toLowerCase();
-  if (/ac-?3|ac3|dolby digital(?! plus)/i.test(raw) || /ac-?3|ac3|dolby digital(?! plus)/i.test(String(track?.name || track?.label || ''))) return 'ac-3';
-  if (/ec-?3|dd\+|eac3/i.test(raw) || /dd\+|eac-?3|ec-?3|atmos/i.test(String(track?.name || ''))) return 'ec-3';
+  const label = String(track?.name || track?.label || '').toLowerCase();
+  if (/ec-?3|dd\+|eac3/i.test(raw) || /dolby digital plus|dd\+|eac-?3|ec-?3|atmos/i.test(label)) return 'ec-3';
+  if (/ac-?3|ac3|dolby digital/i.test(raw) || /ac-?3|ac3|dolby digital/i.test(label)) return 'ac-3';
   if (/ac-?4/i.test(raw) || /ac-?4/i.test(String(track?.name || ''))) return 'ac-4';
   if (/opus/i.test(raw)) return 'opus';
   if (/mp4a|aac/i.test(raw)) return 'mp4a.40.2';
@@ -125,6 +124,14 @@ function isCodecSupported(codec: string, channels: number, caps: AudioCapabiliti
   if (channels > 2 && codec === 'opus') return caps.opus51 || caps.opus;
   if (channels > 2 && codec === 'mp4a.40.2') return caps.aac51 || caps.aac;
   return true;
+}
+
+export function formatAudioCodecLabel(codec: string): string {
+  if (codec === 'ec-3') return 'Dolby Digital Plus (E-AC-3)';
+  if (codec === 'ac-3') return 'Dolby Digital (AC-3)';
+  if (codec === 'ac-4') return 'Dolby AC-4';
+  if (codec === 'mp4a.40.2') return 'AAC';
+  return codec.toUpperCase();
 }
 
 export function formatChannelLabel(channels: number): string {
@@ -146,7 +153,7 @@ export function normalizeHlsAudioTracks(
     return {
       index,
       name: String(track?.name || track?.label || track?.lang || track?.language || `Track ${index + 1}`),
-      lang: String(track?.lang || '').toLowerCase(),
+      lang: String(track?.lang || track?.language || '').toLowerCase(),
       channels,
       channelLabel: formatChannelLabel(channels),
       codec,
