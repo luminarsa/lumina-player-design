@@ -4,6 +4,8 @@ export interface StreamSource {
   id: string;
   url: string;
   fallbackUrl?: string;
+  directUrl?: string;
+  proxyUrl?: string;
   candidateUrls?: string[];
   title: string;
   serverName: string;
