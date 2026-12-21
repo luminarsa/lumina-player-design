@@ -280,9 +280,9 @@ export default function App() {
     const second = videoDeckB.current;
     if (!first || !second) return;
     const engine = new DualDeckPlaybackEngine(first, second, {
-      verificationTimeoutMs: 14000,
-      stablePlaybackMs: 1200,
-      minimumBufferSeconds: 1,
+      verificationTimeoutMs: 18000,
+      stablePlaybackMs: 900,
+      minimumBufferSeconds: 0.6,
     });
     dualDeckRef.current = engine;
     setActiveDeckId(0);
@@ -416,14 +416,33 @@ export default function App() {
       sourceHandoffInFlight.current = true;
       try {
         sourceTransitionPendingRef.current = true;
-        const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
-        if (!probe.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
+        const candidates = [...new Set([target.url, target.fallbackUrl || '', ...(target.candidateUrls || [])].filter(Boolean))].slice(0, 3);
+        let probe: Awaited<ReturnType<DualDeckPlaybackEngine['prepareStandby']>> | null = null;
+        let selectedUrl = target.url;
+        for (const candidateUrl of candidates) {
+          const attempt = await engine.prepareStandby({ ...target, url: candidateUrl }, livePosition, targetLanguage);
+          if (attempt.playable) { probe = attempt; selectedUrl = candidateUrl; break; }
+          engine.clearStandby();
+          if (video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) break;
+        }
+        if (!probe?.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
           engine.clearStandby();
           sourceTransitionPendingRef.current = false;
           return false;
         }
 
         const promotedVideo = await engine.commitStandby(wasPlaying);
+        promotedVideo.volume = volume;
+        promotedVideo.muted = volume <= 0;
+        mutedFallback.current = false;
+        if (selectedUrl !== target.url) {
+          setSources(prev => prev.map((item, index) => index === targetIndex
+            ? { ...item, url: selectedUrl, fallbackUrl: '', candidateUrls: [selectedUrl] }
+            : item));
+        }
+        promotedVideo.volume = volume;
+        promotedVideo.muted = volume <= 0;
+        mutedFallback.current = false;
         video.current = promotedVideo;
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
@@ -476,7 +495,7 @@ export default function App() {
         sourceHandoffInFlight.current = false;
       }
     },
-    [active, sources, playing]
+    [active, sources, playing, volume]
   );
 
   const transitionSource = useCallback(
@@ -2095,6 +2114,10 @@ export default function App() {
     },
     onPlaying: event => {
       if (event.currentTarget !== video.current) return;
+      if (mutedFallback.current) {
+        event.currentTarget.muted = false;
+        mutedFallback.current = false;
+      }
       stallCount.current = 0;
       setBusy(false);
       setStarted(true);
@@ -2137,6 +2160,10 @@ export default function App() {
     onSeeked: event => {
       if (event.currentTarget !== video.current) return;
       const v = event.currentTarget;
+      if (mutedFallback.current && !v.paused) {
+        v.muted = false;
+        mutedFallback.current = false;
+      }
       lastTelemetryPosition.current = v.currentTime;
       if (telemetryRef.current) {
         void telemetryRef.current.send('seeked', {
