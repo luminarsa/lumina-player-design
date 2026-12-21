@@ -598,7 +598,7 @@ export default function App() {
       activeSourceRef.current = next;
       await clearActivePlayback();
       if (closed || failedAttempt !== attemptId) return;
-      setError(`Previous source failed. Trying the next best source (${nextIndex + 1} of ${candidateQueue.length})…`);
+      setError('');
       void start(next);
     };
 
@@ -700,6 +700,9 @@ export default function App() {
             if (!closed) {
               setAutoplayBlocked(false);
               if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+              // A missing audio signal is not enough to reject a source:
+              // browser decoders and AudioContext can initialize after video.
+              // The DSP keeps native audio routed until its context is running.
             }
           } catch (reason) {
             if (!closed) {
