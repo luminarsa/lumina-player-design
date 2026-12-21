@@ -231,6 +231,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const proxyRaw = str(
       details.proxy_url ||
       details.msa_proxy_url ||
+      variant.proxy_url ||
+      variant.proxyUrl ||
+      variant.msa_proxy_url ||
+      variant.metadata?.proxy_url ||
+      variant.metadata?.msa_proxy_url ||
       playbackCandidates.find((candidate: any) =>
         candidate && typeof candidate === 'object' && /proxy|relay/i.test(str(candidate.kind))
       )?.url
@@ -303,7 +308,14 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       return;
     }
 
-    const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver?.metadata?.request_headers;
+    const metadataHeaders =
+      variant.request_headers ||
+      variant.headers ||
+      variant.metadata?.request_headers ||
+      variant.metadata?.headers ||
+      resolver?.request_headers ||
+      resolver?.metadata?.request_headers ||
+      resolver?.metadata?.headers;
     const resolverId = str(resolver?.id || resolver?.resolve_engine || 'source');
 
     streamMap.set(dedupeKey, {
