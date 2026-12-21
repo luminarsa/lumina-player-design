@@ -629,6 +629,7 @@ export default function App() {
         video.preload = 'auto';
         video.defaultMuted = false;
         video.volume = volume;
+        video.defaultMuted = false;
         video.muted = false;
 
         const useProxy = Boolean(source.proxyUrl && requiresProxyForHeaders(source));
@@ -687,8 +688,8 @@ export default function App() {
               setBusy(false);
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                // Autoplaying muted video looks like successful playback but
-                // is silent. Ask for a real user gesture instead.
+                // The browser blocked audible autoplay. Keep the video unmuted
+                // and let the normal Play control retry inside a user gesture.
                 setAutoplayBlocked(true);
                 setError('');
               } else {
@@ -981,6 +982,7 @@ export default function App() {
     if (!video) return;
     if (video.paused) {
       setOverlayMounted(false);
+      video.defaultMuted = false;
       video.muted = false;
       void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else { video.pause(); setOverlayMounted(true); }
