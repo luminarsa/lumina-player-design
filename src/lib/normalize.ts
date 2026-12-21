@@ -308,7 +308,8 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
   for (const resolver of payload.results || []) {
     if (!resolver || typeof resolver !== 'object') continue;
     addSubtitleList(resolver.subtitles);
-    if (resolver.success === false) continue;
+    // A resolver may report success=false while still returning usable variants.
+    // Validate each variant independently instead of discarding the whole result.
     const variants = Array.isArray(resolver.variants) ? resolver.variants : [];
     for (let i = 0; i < variants.length; i++) {
       processVariant(variants[i], resolver, i);
