@@ -554,6 +554,21 @@ export default function App() {
       const fallbackRanked = ranked;
       const candidate = fallbackRanked[0];
       if (!candidate) {
+        // Do not announce unavailability while the MSA stream or its HTTP
+        // fallback can still publish additional playable sources.
+        if (reason === 'error' && !sourceDiscoveryCompleteRef.current &&
+            Date.now() < startupHardDeadlineRef.current) {
+          const existingTimer = failoverRetryTimers.current.get(failedId);
+          if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+          const timer = window.setTimeout(() => {
+            failoverRetryTimers.current.delete(failedId);
+            void transitionSourceRef.current(failedId, 'error');
+          }, 500);
+          failoverRetryTimers.current.set(failedId, timer);
+          setBusy(true);
+          setErrorMessage('');
+          return false;
+        }
         if (reason === 'error') {
           const attempts = failoverRetryCounts.current.get(failedId) || 0;
           if (attempts < 1) {
@@ -1121,7 +1136,7 @@ export default function App() {
     let playRequested = false;
     let startupDeadline = playbackStartedRef.current
       ? Date.now() + 8000
-      : Math.min(Date.now() + 8000, initialPlaybackDeadlineRef.current || Date.now() + 8000);
+      : Math.min(Date.now() + 12000, initialPlaybackDeadlineRef.current || Date.now() + 12000);
 
     const clearStartupWatchdog = () => {
       if (startupTimeout !== null) {
