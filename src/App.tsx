@@ -7,6 +7,7 @@ import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { qualityRank, formatQualityLabel } from './lib/quality';
 import { isEnglishCode } from './lib/language';
+import { attachMp4Playback } from './lib/mp4Playback';
 import type { StreamSource, SubtitleTrack } from './types';
 import PausedExperience from './PausedExperience';
 
@@ -203,6 +204,7 @@ function enableNativeAudioTrack(video: HTMLVideoElement): void {
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const mp4CleanupRef = useRef<(() => void) | null>(null);
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
@@ -413,6 +415,8 @@ export default function App() {
         video.removeEventListener('error', manualFailureHandlerRef.current);
         manualFailureHandlerRef.current = null;
       }
+      mp4CleanupRef.current?.();
+      mp4CleanupRef.current = null;
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) { try { hls.destroy(); } catch { /* continue cleanup */ } }
@@ -472,6 +476,8 @@ export default function App() {
       video.muted = false;
       if (isHls(candidate)) {
         hlsRef.current = attachHlsPlayback(video, playbackSource, message => onFatal?.('Stream playback error: ' + message));
+      } else if (isMp4(candidate)) {
+        mp4CleanupRef.current = attachMp4Playback(video, playbackSource, playbackSource.url, message => onFatal?.(message));
       } else if (isDash(candidate) && !video.canPlayType('application/dash+xml')) {
         throw new Error('DASH is not supported by this browser without a DASH playback engine');
       } else {
@@ -571,6 +577,8 @@ export default function App() {
         video.removeEventListener('error', activeVideoErrorHandler);
         activeVideoErrorHandler = null;
       }
+      mp4CleanupRef.current?.();
+      mp4CleanupRef.current = null;
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) {
@@ -689,8 +697,10 @@ export default function App() {
           });
         } else if (isDash(source) && !video.canPlayType('application/dash+xml')) {
           throw new Error('DASH is not supported by this browser without a DASH playback engine');
+        } else if (isMp4(source)) {
+          mp4CleanupRef.current = attachMp4Playback(video, playbackSource, playbackSource.url, handleFailure);
         } else {
-          // MP4/M4V, WebM and browser-supported native formats use the browser media pipeline.
+          // WebM and other browser-supported progressive formats retain native playback.
           video.src = playbackSource.url;
           video.load();
         }
@@ -853,6 +863,8 @@ export default function App() {
       connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
+      mp4CleanupRef.current?.();
+      mp4CleanupRef.current = null;
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) hls.destroy();
