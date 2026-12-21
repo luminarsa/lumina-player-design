@@ -469,7 +469,6 @@ export default function App() {
         audioVerifiedRef.current = true;
         pendingAudioPlayRef.current = null;
         setAutoplayBlocked(false);
-        if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
         setPlaying(true);
         return true;
       };
@@ -761,8 +760,7 @@ export default function App() {
             audioVerifiedRef.current = true;
             pendingAudioPlayRef.current = null;
             setAutoplayBlocked(false);
-            if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-            setPlaying(true);
+                setPlaying(true);
             setBusy(false);
             setError('');
           } catch (reason) {
