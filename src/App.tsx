@@ -5,6 +5,7 @@ import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
 import { qualityRank, formatQualityLabel } from './lib/quality';
+import { isEnglishCode } from './lib/language';
 import type { StreamSource, SubtitleTrack } from './types';
 import PausedExperience from './PausedExperience';
 
@@ -295,6 +296,7 @@ export default function App() {
       }
       await waitForReady();
       await seekTo(position);
+      await video.play();
       if ('requestVideoFrameCallback' in video) {
         await new Promise<void>(resolve => {
           const timer = window.setTimeout(resolve, 1200);
@@ -302,7 +304,6 @@ export default function App() {
             .requestVideoFrameCallback(() => { window.clearTimeout(timer); resolve(); });
         });
       }
-      await video.play();
     };
 
     let restoring = false;
@@ -416,7 +417,7 @@ export default function App() {
       if (closed || selectedOnce) return;
       const candidates = [...new Map(sourceList
         .filter(isSupportedTestFormat)
-        .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality))
+        .sort((a, b) => qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality) || Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)))
         .map(source => [`${source.url}| ${source.proxyUrl || ''}`, source])).values()];
       candidateQueue = candidates;
       setSources(candidates);
@@ -557,15 +558,10 @@ export default function App() {
         }
         if (message.type === 'complete') chooseBest();
       };
-      socket.onerror = () => {
-        if (!selectedOnce) {
-          window.clearTimeout(collectionTimer);
-          chooseBest();
-        }
-      };
-      socket.onclose = () => {
-        if (!selectedOnce) chooseBest();
-      };
+      // Keep the complete six-second collection window even if the MSA
+      // signals completion or closes early, so late high-quality sources count.
+      socket.onerror = () => {};
+      socket.onclose = () => {};
       // Collect for at most six seconds, then immediately try the highest
       // quality supported source received so far.
       collectionTimer = window.setTimeout(chooseBest, 6000);
@@ -639,6 +635,42 @@ export default function App() {
     ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0')
     : '0:00';
 
+
+  useEffect(() => {
+    const onPlaybackKeys = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+      if (typing) return;
+      const active = document.activeElement as HTMLElement | null;
+      const focusedControl = Boolean(active && active !== document.body && active !== document.documentElement &&
+        (active.matches('button, a, [role="button"], [tabindex="0"]')));
+      const isOk = ['Enter', 'NumpadEnter', 'Select', 'OK'].includes(event.key) || event.keyCode === 23 || event.keyCode === 66;
+      const isSpace = event.code === 'Space' || event.key === ' ';
+      const isPlayPause = event.key === 'MediaPlayPause';
+      if (isPlayPause) {
+        event.preventDefault();
+        handlePlayPause();
+        return;
+      }
+      if (isSpace) {
+        if (focusedControl && active?.matches('button, [role="button"]')) return;
+        event.preventDefault();
+        handlePlayPause();
+        return;
+      }
+      if (isOk && !focusedControl) {
+        event.preventDefault();
+        if (overlayMounted) {
+          const resume = document.querySelector<HTMLButtonElement>('.paused-overlay .paused-primary');
+          if (resume) { resume.focus(); resume.click(); }
+          else handlePlayPause();
+        } else handlePlayPause();
+      }
+    };
+    window.addEventListener('keydown', onPlaybackKeys, true);
+    return () => window.removeEventListener('keydown', onPlaybackKeys, true);
+  }, [overlayMounted]);
 
   const handlePlayPause = () => {
     const video = videoRef.current;
