@@ -91,7 +91,7 @@ export function detectAudioCapabilities(): Promise<AudioCapabilities> {
 }
 
 function parseChannelsFromTrack(track: any): number {
-  const rawChannels = String(track?.channels || '').trim();
+  const rawChannels = String(track?.channels || track?.channelsCount || track?.attrs?.CHANNELS || '').trim();
   const numeric = Number.parseInt(rawChannels, 10);
   if (Number.isFinite(numeric) && numeric > 0) return numeric;
 
@@ -136,7 +136,7 @@ export function normalizeHlsAudioTracks(
     const bitrate = Number(track?.bitrate || track?.attrs?.BANDWIDTH || 0);
     return {
       index,
-      name: String(track?.name || track?.lang || `Track ${index + 1}`),
+      name: String(track?.name || track?.label || track?.lang || track?.language || `Track ${index + 1}`),
       lang: String(track?.lang || '').toLowerCase(),
       channels,
       channelLabel: formatChannelLabel(channels),
