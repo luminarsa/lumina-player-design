@@ -338,13 +338,10 @@ export default function App() {
   const ensureDspEngaged = useCallback(
     (profileOverride?: AudioProfileId) => {
       const v = video.current;
-      const currentUrl = source?.url || '';
       if (!v || !currentUrl) return;
 
-      // Studio is true pass-through: leave the browser's native audio route
-      // untouched. Native MP4/HLS also stays outside WebAudio because a
-      // cross-origin media element without CORS can become permanently silent
-      // once createMediaElementSource() is attached.
+      // Studio is true pass-through. Native MP4 and non-HLS sources stay on
+      // the browser's native route; only HLS.js-managed media can use DSP.
       const targetProfile = profileOverride || audioProfile;
       if (
         targetProfile === 'studio' ||
