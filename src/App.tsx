@@ -21,9 +21,6 @@ const title = query.get('title') || 'Lumina Player';
 const parentOrigin = import.meta.env.VITE_PARENT_SITE_URL?.replace(/\/+$/, '') || '*';
 const tmdbToken = import.meta.env.VITE_TMDB_API_READ_ACCESS_TOKEN || '';
 
-function isMkv(source: StreamSource) {
-  return /matroska|mkv/i.test([source.sourceType, source.mimeType, source.url].join(' '));
-}
 function isHls(source: StreamSource) {
   return /hls|mpegurl|m3u8/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
@@ -38,15 +35,16 @@ function isDash(source: StreamSource) {
 }
 function isSupportedTestFormat(source: StreamSource) {
   const nativeDash = isDash(source) && Boolean(document.createElement('video').canPlayType('application/dash+xml'));
-  return isHls(source) || nativeDash || isMkv(source) || isMp4(source) || isWebm(source);
+  const nativeProgressive = source.sourceType === 'native' ||
+    (!isHls(source) && !isDash(source) && !isMp4(source) && !isWebm(source));
+  return isHls(source) || nativeDash || isMp4(source) || isWebm(source) || nativeProgressive;
 }
 function formatName(source: StreamSource) {
   if (isHls(source)) return 'HLS';
   if (isDash(source)) return 'DASH';
-  if (isMkv(source)) return 'MKV';
   if (isWebm(source)) return 'WebM';
   if (isMp4(source)) return /\.m4v(?:[?#]|$)/i.test(source.directUrl || source.url) ? 'M4V' : 'MP4';
-  return 'Unsupported';
+  return source.sourceType === 'native' ? 'Native' : 'Unsupported';
 }
 function requiresProxyForHeaders(source: StreamSource) {
   const names = Object.keys(source.headers || {}).map(name => name.toLowerCase());
@@ -809,7 +807,7 @@ export default function App() {
           const supported = sourceList.filter(isSupportedTestFormat);
           setReturnedSourceCount(sourceList.length);
           setSourceCount(supported.length);
-          const counts = ['HLS', 'DASH', 'MP4', 'M4V', 'WebM', 'MKV'].map(format =>
+          const counts = ['HLS', 'DASH', 'MP4', 'M4V', 'WebM', 'Native'].map(format =>
             `${format} ${sourceList.filter(source => formatName(source) === format).length}`
           );
           const headerSources = sourceList.filter(source => Object.keys(source.headers || {}).length > 0).length;
