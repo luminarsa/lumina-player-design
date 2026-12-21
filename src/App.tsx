@@ -708,7 +708,16 @@ export default function App() {
   return (
     <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
-        onPlaying={() => { setBusy(false); setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false); }}
+        onPlaying={event => {
+          setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
+          const currentVideo = event.currentTarget;
+          if ('requestVideoFrameCallback' in currentVideo) {
+            let settled = false;
+            const timer = window.setTimeout(() => { if (!settled) { settled = true; setBusy(false); } }, 1500);
+            (currentVideo as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number })
+              .requestVideoFrameCallback(() => { if (!settled) { settled = true; window.clearTimeout(timer); setBusy(false); } });
+          } else setBusy(false);
+        }}
         onPause={() => setPlaying(false)}
         onTimeUpdate={event => setClock(event.currentTarget.currentTime || 0)}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
