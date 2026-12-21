@@ -1,9 +1,10 @@
 import Hls from 'hls.js';
 import type { StreamSource } from '../types';
 import { normalizeLanguageCode } from './language';
+import { isDashSource, loadWithShaka, type ShakaPlayerInstance } from './shakaPlayback';
 
 export type PlaybackDeckId = 0 | 1;
-export type DeckFormat = 'hls' | 'mp4' | 'other';
+export type DeckFormat = 'hls' | 'dash' | 'mp4' | 'other';
 
 export interface DeckProbeResult {
   playable: boolean;
@@ -26,6 +27,7 @@ export interface DualDeckOptions {
 interface DeckState {
   video: HTMLVideoElement;
   hls: Hls | null;
+  shaka: ShakaPlayerInstance | null;
   source: StreamSource | null;
   generation: number;
   prepared: boolean;
@@ -87,6 +89,10 @@ export class DualDeckPlaybackEngine {
     return this.decks[this.activeId].hls;
   }
 
+  get activeShaka(): ShakaPlayerInstance | null {
+    return this.decks[this.activeId].shaka;
+  }
+
   setActiveHls(hls: Hls | null, source?: StreamSource | null): void {
     const deck = this.decks[this.activeId];
     deck.hls = hls;
@@ -104,7 +110,7 @@ export class DualDeckPlaybackEngine {
   private makeDeck(video: HTMLVideoElement, id: PlaybackDeckId): DeckState {
     video.playsInline = true;
     video.preload = 'auto';
-    return { video, hls: null, source: null, generation: 0, prepared: false, probe: null, languageError: null };
+    return { video, hls: null, shaka: null, source: null, generation: 0, prepared: false, probe: null, languageError: null };
   }
 
   private formatOf(source: StreamSource): DeckFormat {
@@ -115,6 +121,7 @@ export class DualDeckPlaybackEngine {
     } catch {
       // Retain raw path if URL parsing is unavailable.
     }
+    if (isDashSource(source.url, source.mimeType, source.sourceType)) return 'dash';
     if (value.includes('mpegurl') || value.includes('hls') || /\.m3u8$/i.test(pathname)) return 'hls';
     if (value.includes('mp4') || /\.(?:mp4|m4v)$/i.test(pathname)) return 'mp4';
     return 'other';
@@ -124,6 +131,9 @@ export class DualDeckPlaybackEngine {
     deck.generation += 1;
     deck.hls?.destroy();
     deck.hls = null;
+    const previousShaka = deck.shaka;
+    deck.shaka = null;
+    if (previousShaka) void previousShaka.destroy();
     deck.video.pause();
     deck.video.onerror = null;
     deck.video.removeAttribute('src');
@@ -152,6 +162,25 @@ export class DualDeckPlaybackEngine {
     video.removeAttribute('crossorigin');
     video.removeAttribute('src');
     video.replaceChildren();
+    const shakaMode = import.meta.env.VITE_PLAYBACK_ENGINE !== 'hls';
+    if (shakaMode && (format === 'hls' || format === 'dash')) {
+      video.removeAttribute('crossorigin');
+      void loadWithShaka(video, source, message => {
+        if (deck.generation === generation) this.onDeckError?.(this.deckId(deck), message);
+      }).then(player => {
+        if (deck.generation !== generation || this.disposed) {
+          void player.destroy();
+          return;
+        }
+        deck.shaka = player;
+      }).catch(error => {
+        if (deck.generation !== generation || this.disposed) return;
+        this.onDeckError?.(this.deckId(deck), error instanceof Error ? error.message : 'Shaka candidate failed');
+        video.dispatchEvent(new Event('error'));
+      });
+      return;
+    }
+
     if (format === 'hls' && Hls.isSupported()) {
       video.removeAttribute('crossorigin');
       const hls = new Hls({
