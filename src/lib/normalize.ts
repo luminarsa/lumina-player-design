@@ -34,8 +34,13 @@ export function isHlsUrl(url: string, mimeType?: string, sourceType?: string): b
 }
 
 export function isMp4Url(url: string, mimeType?: string, sourceType?: string): boolean {
-  if (/mp4/i.test(sourceType || '') || /mp4/i.test(mimeType || '')) return true;
-  return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
+  if (/mp4|m4v/i.test(sourceType || '') || /video\/(?:mp4|x-m4v)/i.test(mimeType || '')) return true;
+  return /\.(?:mp4|m4v)(?:[?#&\s]|$)/i.test(url) || /\.(?:mp4|m4v)(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isWebmUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/webm/i.test(sourceType || '') || /video\/webm/i.test(mimeType || '')) return true;
+  return /\.webm(?:[?#&\s]|$)/i.test(url) || /\.webm(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
 export function isDashUrl(url: string, mimeType?: string, sourceType?: string): boolean {
@@ -220,22 +225,29 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     if (!variant || typeof variant !== 'object') return;
     const details = variant.url_details || {};
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
-    const rawCandidates: string[] = Array.isArray(details.playback_candidates)
+    const playbackCandidates = Array.isArray(details.playback_candidates)
       ? details.playback_candidates
-          .filter((candidate: any) => {
-            if (candidate && typeof candidate === 'object' && /proxy/i.test(str(candidate.kind))) return false;
-            return !isProxyRelayUrl(candidateUrl(candidate));
-          })
-          .map(candidateUrl)
-          .filter(Boolean)
       : [];
+    const proxyRaw = str(
+      details.proxy_url ||
+      details.msa_proxy_url ||
+      playbackCandidates.find((candidate: any) =>
+        candidate && typeof candidate === 'object' && /proxy|relay/i.test(str(candidate.kind))
+      )?.url
+    ).trim();
+    const rawCandidates = playbackCandidates
+      .filter((candidate: any) => !(candidate && typeof candidate === 'object' && /proxy|relay/i.test(str(candidate.kind))))
+      .map(candidateUrl)
+      .filter((value: string) => value && !isProxyRelayUrl(value));
     const directRaw = str(
       details.upstream_url ||
       (urlKind === 'zxc_proxy' || urlKind === 'unplayable_proxy' ? '' : details.original_url || variant.url) ||
       rawCandidates[0]
     ).trim();
     const url = directRaw ? absolute(directRaw, base) : '';
-    if (!/^https?:\/\//i.test(url) || isProxyRelayUrl(url)) return;
+    const proxyUrl = proxyRaw ? absolute(proxyRaw, base) : '';
+    const playableUrl = url || (proxyUrl && /^https?:\/\//i.test(proxyUrl) ? proxyUrl : '');
+    if (!/^https?:\/\//i.test(playableUrl) || (isProxyRelayUrl(playableUrl) && playableUrl !== proxyUrl)) return;
 
     const fallbackUrl = rawCandidates
       .map(value => absolute(value, base))
@@ -265,13 +277,18 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const declaredMime = str(
       variant.mime_type || variant.mimeType || details.mime_type || details.mimeType
     );
-    const sourceType = isHlsUrl(url, declaredMime, declaredType)
+    const formatUrl = url || str(details.original_url || variant.url);
+    const sourceType = isHlsUrl(formatUrl, declaredMime, declaredType)
       ? 'hls'
-      : isDashUrl(url, declaredMime, declaredType)
+      : isDashUrl(formatUrl, declaredMime, declaredType)
         ? 'dash'
-        : isMkvUrl(url, declaredMime, declaredType)
+        : isMkvUrl(formatUrl, declaredMime, declaredType)
           ? 'mkv'
-          : 'unsupported';
+          : isMp4Url(formatUrl, declaredMime, declaredType)
+            ? 'mp4'
+            : isWebmUrl(formatUrl, declaredMime, declaredType)
+              ? 'webm'
+              : 'unsupported';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -292,11 +309,13 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     streamMap.set(dedupeKey, {
       id: `${resolverId}-${index}-${streamMap.size}`,
       resolverId,
-      url,
-      directUrl: url,
+      url: playableUrl,
+      directUrl: url || undefined,
+      proxyUrl: proxyUrl && /^https?:\/\//i.test(proxyUrl) ? proxyUrl : undefined,
       fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
       candidateUrls: [...new Set([
         url,
+        proxyUrl,
         ...rawCandidates.map((value: string) => absolute(value, base))
       ].filter(Boolean))],
       title: serverName,
@@ -314,7 +333,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
           ? 'video/x-matroska'
           : sourceType === 'dash'
             ? 'application/dash+xml'
-            : declaredMime,
+            : sourceType === 'mp4'
+              ? 'video/mp4'
+              : sourceType === 'webm'
+                ? 'video/webm'
+                : declaredMime,
       headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
     });
   };
