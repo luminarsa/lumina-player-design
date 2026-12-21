@@ -104,7 +104,7 @@ export default function App() {
   const activeSourceIndex = selected ? Math.max(0, sources.findIndex(item => item.id === selected.id)) : 0;
 
   useEffect(() => {
-    if (!tmdbId || !/^\\d+$/.test(tmdbId) || !tmdbToken) return;
+    if (!tmdbId || !/^\d+$/.test(tmdbId) || !tmdbToken) return;
     const controller = new AbortController();
     const headers = { Authorization: 'Bearer ' + tmdbToken, accept: 'application/json' };
     void (async () => {
@@ -136,7 +136,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (mediaType !== 'tv' || !tmdbId || !/^\\d+$/.test(tmdbId) || !tmdbToken) return;
+    if (mediaType !== 'tv' || !tmdbId || !/^\d+$/.test(tmdbId) || !tmdbToken) return;
     const controller = new AbortController();
     const headers = { Authorization: 'Bearer ' + tmdbToken, accept: 'application/json' };
     void (async () => {
