@@ -48,11 +48,6 @@ export function isDashUrl(url: string, mimeType?: string, sourceType?: string): 
   return /\.mpd(?:[?#&\s]|$)/i.test(url) || /\.mpd(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
-export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
-  if (/matroska|x-matroska|mkv/i.test(sourceType || '') || /matroska|x-matroska/i.test(mimeType || '')) return true;
-  return /\.mkv(?:[?#&\s]|$)/i.test(url) || /\.mkv(?:[?#&\s]|$)/i.test(safeDecode(url));
-}
-
 function cleanServerName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Server';
@@ -283,17 +278,18 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       variant.mime_type || variant.mimeType || details.mime_type || details.mimeType
     );
     const formatUrl = url || str(details.original_url || variant.url);
+    // Only formats with a dedicated playback path are classified here.
+    // All other progressive URLs (including Matroska) are passed through as
+    // native browser media without container-specific handling.
     const sourceType = isHlsUrl(formatUrl, declaredMime, declaredType)
       ? 'hls'
       : isDashUrl(formatUrl, declaredMime, declaredType)
         ? 'dash'
-        : isMkvUrl(formatUrl, declaredMime, declaredType)
-          ? 'mkv'
-          : isMp4Url(formatUrl, declaredMime, declaredType)
-            ? 'mp4'
-            : isWebmUrl(formatUrl, declaredMime, declaredType)
-              ? 'webm'
-              : 'unsupported';
+        : isMp4Url(formatUrl, declaredMime, declaredType)
+          ? 'mp4'
+          : isWebmUrl(formatUrl, declaredMime, declaredType)
+            ? 'webm'
+            : 'native';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -363,15 +359,13 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       urlKind,
       mimeType: sourceType === 'hls'
         ? 'application/vnd.apple.mpegurl'
-        : sourceType === 'mkv'
-          ? 'video/x-matroska'
-          : sourceType === 'dash'
-            ? 'application/dash+xml'
-            : sourceType === 'mp4'
-              ? 'video/mp4'
-              : sourceType === 'webm'
-                ? 'video/webm'
-                : declaredMime,
+        : sourceType === 'dash'
+          ? 'application/dash+xml'
+          : sourceType === 'mp4'
+            ? 'video/mp4'
+            : sourceType === 'webm'
+              ? 'video/webm'
+              : declaredMime,
       headers: Object.keys(metadataHeaders).length ? metadataHeaders : undefined
     });
   };
