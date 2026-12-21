@@ -95,6 +95,36 @@ function estimatedNetworkQualityCap(): number {
   return 360;
 }
 
+function sourceHasNoAudioTrack(
+  video: HTMLVideoElement,
+  player: Awaited<ReturnType<typeof loadWithShaka>> | null,
+): boolean | null {
+  // Shaka exposes manifest variant metadata, including whether each variant
+  // contains an audio adaptation. Prefer this for HLS/DASH.
+  if (player) {
+    const variants = player.getVariantTracks();
+    if (variants.length) {
+      const audioVariants = variants.filter(track =>
+        (track.audioId !== null && track.audioId !== undefined) || Boolean(track.audioCodec)
+      );
+      if (!audioVariants.length) return true;
+      const active = variants.find(track => track.active);
+      if (active && active.audioId === null && !active.audioCodec) return true;
+      return false;
+    }
+  }
+
+  // The native AudioTrackList is not implemented by every browser. Only make
+  // a negative decision when the browser actually exposes the API.
+  const nativeTracks = (video as HTMLVideoElement & {
+    audioTracks?: { length: number };
+  }).audioTracks;
+  if (nativeTracks && typeof nativeTracks.length === 'number') {
+    return nativeTracks.length === 0;
+  }
+  return null;
+}
+
 function enableNativeAudioTrack(video: HTMLVideoElement): void {
   const tracks = (video as HTMLVideoElement & {
     audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean } };
@@ -562,12 +592,18 @@ export default function App() {
     let attemptId = 0;
     let activeVideoErrorHandler: (() => void) | null = null;
     let adaptiveWaitTimer: number | null = null;
+    let audioProbeTimer: number | null = null;
+    const noAudioSourceIds = new Set<string>();
     let lastAdaptiveSwitchAt = 0;
 
     const clearActivePlayback = async () => {
       if (activeVideoErrorHandler) {
         video.removeEventListener('error', activeVideoErrorHandler);
         activeVideoErrorHandler = null;
+      }
+      if (audioProbeTimer !== null) {
+        window.clearTimeout(audioProbeTimer);
+        audioProbeTimer = null;
       }
       const player = shakaRef.current;
       shakaRef.current = null;
@@ -582,10 +618,13 @@ export default function App() {
 
     const tryNextSource = async (reason: string, failedAttempt: number) => {
       if (closed || manualSwitchRef.current || failedAttempt !== attemptId) return;
-      const nextIndex = activeCandidateIndex + 1;
+      let nextIndex = activeCandidateIndex + 1;
+      while (nextIndex < candidateQueue.length && noAudioSourceIds.has(candidateQueue[nextIndex].id)) nextIndex++;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
-        setError('Movie is not yet available on Lumina');
+        setError(noAudioSourceIds.size
+          ? 'No alternative source with an audio track is available.'
+          : 'Movie is not yet available on Lumina');
         return;
       }
       activeCandidateIndex = nextIndex;
@@ -598,7 +637,7 @@ export default function App() {
       activeSourceRef.current = next;
       await clearActivePlayback();
       if (closed || failedAttempt !== attemptId) return;
-      setError(`Previous source failed. Trying the next best source (${nextIndex + 1} of ${candidateQueue.length})…`);
+      setError('');
       void start(next);
     };
 
@@ -700,6 +739,18 @@ export default function App() {
             if (!closed) {
               setAutoplayBlocked(false);
               if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+              if (audioProbeTimer !== null) window.clearTimeout(audioProbeTimer);
+              // Give the browser time to attach and initialize audio before
+              // classifying a source. Unknown track metadata is not a failure.
+              audioProbeTimer = window.setTimeout(() => {
+                audioProbeTimer = null;
+                if (closed || thisAttempt !== attemptId || video.paused || video.ended) return;
+                if (sourceHasNoAudioTrack(video, shakaRef.current) === true) {
+                  noAudioSourceIds.add(source.id);
+                  showSourceNotice('Current source has no audio, finding alternative');
+                  handleFailure('The current source contains no audio track.');
+                }
+              }, 4500);
             }
           } catch (reason) {
             if (!closed) {
@@ -827,6 +878,7 @@ export default function App() {
       closed = true;
       window.clearTimeout(collectionTimer);
       if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
+      if (audioProbeTimer !== null) window.clearTimeout(audioProbeTimer);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('stalled', onWaiting);
       video.removeEventListener('playing', onPlayingStable);
@@ -1088,7 +1140,7 @@ export default function App() {
           <button type="button" onClick={enableMobileAudio}><Volume2 size={18} /> Enable sound</button>
         </div>
       )}
-      {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
+      {sourceNotice && <div className={sourceNotice === 'Current source has no audio, finding alternative' ? 'source-fallback-notice audio-track-fallback' : 'source-fallback-notice'} role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
       {!busy && activeDockMenu === 'audioMode' && (
         <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode">
