@@ -27,7 +27,7 @@ Examples:
 ></iframe>
 ```
 
-Autoplay is enforced by default; there is no autoplay query parameter. The player always attempts playback with audio enabled and never intentionally falls back to muted playback. If the browser blocks audible autoplay, the player presents its normal Play action; activating it retries playback with sound enabled. Mobile browsers may still require that user gesture under their autoplay policies.
+Autoplay is enforced by default; there is no autoplay query parameter. Lumina applies a fail-closed **No Sound – No Play** startup gate: it does not mark playback successful until the browser exposes evidence of decoded audio or an enabled audio track with advancing playback. If audio cannot be verified, Lumina pauses and reloads that source once, then rejects it and tries the next source. The player never intentionally falls back to muted playback. If the browser blocks audible autoplay, the normal Play action retries inside a user gesture. Browser/OS speaker mute and physical speaker output cannot be measured reliably by web pages, so the guard verifies browser-visible audio decoding/track evidence rather than claiming to measure sound at the speakers.
 
 ## Embed customization
 
