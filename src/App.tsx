@@ -403,7 +403,7 @@ export default function App() {
       const nextIndex = activeCandidateIndex + 1;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
-        setError('Movie is not Yet Availabel on Lumina');
+        setError('Movie is not yet available on Lumina');
         return;
       }
       activeCandidateIndex = nextIndex;
@@ -431,7 +431,7 @@ export default function App() {
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
-        setError('Movie is not Yet Availabel on Lumina');
+        setError('Movie is not yet available on Lumina');
         return;
       }
       selectedOnce = true;
@@ -593,6 +593,31 @@ export default function App() {
     const onRemoteKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+      const unavailableWarning = document.querySelector<HTMLElement>('.center-state.error');
+      if (unavailableWarning?.querySelector('.unavailable-actions')) {
+        const actions = Array.from(unavailableWarning.querySelectorAll<HTMLButtonElement>('.unavailable-actions button:not(:disabled)'));
+        if (actions.length) {
+          const activeIndex = actions.indexOf(document.activeElement as HTMLButtonElement);
+          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab'].includes(event.key)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const nextIndex = activeIndex < 0 ? 0
+              : event.key === 'Tab' ? (event.shiftKey ? (activeIndex - 1 + actions.length) % actions.length : (activeIndex + 1) % actions.length)
+              : (activeIndex + 1) % actions.length;
+            actions[nextIndex].focus();
+            return;
+          }
+          // Keep remote OK/Select handling limited to the two warning actions.
+          if (event.key === 'Enter' || event.key === 'NumpadEnter' || event.key === 'Select' || event.key === 'OK' || event.keyCode === 23 || event.keyCode === 66) {
+            if (activeIndex < 0) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              actions[0].focus();
+            }
+            return;
+          }
+        }
+      }
       if (['Escape', 'Backspace', 'BrowserBack'].includes(event.key)) {
         if (activeDockMenu) { event.preventDefault(); setActiveDockMenu(null); return; }
         if (overlayMounted) { event.preventDefault(); setOverlayMounted(false); setControlsVisible(true); return; }
@@ -620,6 +645,13 @@ export default function App() {
     window.addEventListener('keydown', onRemoteKey, true);
     return () => window.removeEventListener('keydown', onRemoteKey, true);
   }, [activeDockMenu, overlayMounted]);
+
+  useEffect(() => {
+    if (error !== 'Movie is not yet available on Lumina') return;
+    const focusRetry = () => document.querySelector<HTMLButtonElement>('.unavailable-actions .unavailable-retry')?.focus();
+    const frame = window.requestAnimationFrame(focusRetry);
+    return () => window.cancelAnimationFrame(frame);
+  }, [error]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -767,7 +799,7 @@ export default function App() {
         </div></div>}
       {error && !busy && <div className="center-state error">
         <span>{error}</span>
-        {error === 'Movie is not Yet Availabel on Lumina' ? (
+        {error === 'Movie is not yet available on Lumina' ? (
           <div className="unavailable-actions">
             <button className="unavailable-retry" onClick={() => window.location.reload()}>Try Again</button>
             <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>
