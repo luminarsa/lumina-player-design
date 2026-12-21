@@ -2249,7 +2249,7 @@ export default function App() {
         <div className="menu sound-menu" role="dialog" aria-label="Sound Type">
           <h3>Sound Type</h3>
           <div className="language-list">
-            {hlsAudioTracks.length > 0 ? (
+            {hlsAudioTracks.some(track => isEnglishCode(track.lang)) ? (
               hlsAudioTracks.filter(track => isEnglishCode(track.lang)).map(track => (
                 <button
                   key={`${track.index}-${track.name}`}
