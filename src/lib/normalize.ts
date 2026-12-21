@@ -38,6 +38,11 @@ export function isMp4Url(url: string, mimeType?: string, sourceType?: string): b
   return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
+export function isDashUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/dash|mpegurl/i.test(sourceType || '') || /application\\/dash\\+xml/i.test(mimeType || '')) return true;
+  return /\\.mpd(?:[?#&\\s]|$)/i.test(url) || /\\.mpd(?:[?#&\\s]|$)/i.test(safeDecode(url));
+}
+
 export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
   if (/matroska|x-matroska|mkv/i.test(sourceType || '') || /matroska|x-matroska/i.test(mimeType || '')) return true;
   return /\\.mkv(?:[?#&\\s]|$)/i.test(url) || /\\.mkv(?:[?#&\\s]|$)/i.test(safeDecode(url));
@@ -262,9 +267,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     );
     const sourceType = isHlsUrl(url, declaredMime, declaredType)
       ? 'hls'
-      : isMkvUrl(url, declaredMime, declaredType)
-        ? 'mkv'
-        : 'unsupported';
+      : isDashUrl(url, declaredMime, declaredType)
+        ? 'dash'
+        : isMkvUrl(url, declaredMime, declaredType)
+          ? 'mkv'
+          : 'unsupported';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -305,7 +312,9 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         ? 'application/vnd.apple.mpegurl'
         : sourceType === 'mkv'
           ? 'video/x-matroska'
-          : declaredMime,
+          : sourceType === 'dash'
+            ? 'application/dash+xml'
+            : declaredMime,
       headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
     });
   };
