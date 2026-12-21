@@ -445,7 +445,16 @@ export default function App() {
         let probe: Awaited<ReturnType<DualDeckPlaybackEngine['prepareStandby']>> | null = null;
         let selectedUrl = target.url;
         for (const candidateUrl of candidates) {
-          const attempt = await engine.prepareStandby({ ...target, url: candidateUrl }, livePosition, targetLanguage);
+          const remainingStartupMs = playbackStartedRef.current
+            ? 7000
+            : startupHardDeadlineRef.current - Date.now();
+          if (remainingStartupMs <= 0) break;
+          const attempt = await engine.prepareStandby(
+            { ...target, url: candidateUrl },
+            livePosition,
+            targetLanguage,
+            Math.min(7000, remainingStartupMs)
+          );
           if (attempt.playable) { probe = attempt; selectedUrl = candidateUrl; break; }
           engine.clearStandby();
           if (video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) break;
