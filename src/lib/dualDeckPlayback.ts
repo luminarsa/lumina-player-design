@@ -108,10 +108,15 @@ export class DualDeckPlaybackEngine {
   }
 
   private formatOf(source: StreamSource): DeckFormat {
-    const value = (source.mimeType || source.sourceType || '').toLowerCase();
-    const url = source.url.toLowerCase().split('?')[0];
-    if (value.includes('mpegurl') || value.includes('hls') || url.endsWith('.m3u8')) return 'hls';
-    if (value.includes('mp4') || url.endsWith('.mp4') || url.endsWith('.m4v')) return 'mp4';
+    const value = [source.mimeType, source.sourceType].filter(Boolean).join(' ').toLowerCase();
+    let pathname = source.url.toLowerCase().split(/[?#]/, 1)[0];
+    try {
+      pathname = decodeURIComponent(new URL(source.url, window.location.href).pathname).toLowerCase();
+    } catch {
+      // Retain raw path if URL parsing is unavailable.
+    }
+    if (value.includes('mpegurl') || value.includes('hls') || /\.m3u8$/i.test(pathname)) return 'hls';
+    if (value.includes('mp4') || /\.(?:mp4|m4v)$/i.test(pathname)) return 'mp4';
     return 'other';
   }
 
@@ -122,6 +127,8 @@ export class DualDeckPlaybackEngine {
     deck.video.pause();
     deck.video.onerror = null;
     deck.video.removeAttribute('src');
+    deck.video.replaceChildren();
+    deck.video.removeAttribute('crossorigin');
     deck.video.load();
     deck.source = null;
     deck.prepared = false;
@@ -142,6 +149,9 @@ export class DualDeckPlaybackEngine {
     video.preload = 'auto';
 
     const format = this.formatOf(source);
+    video.removeAttribute('crossorigin');
+    video.removeAttribute('src');
+    video.replaceChildren();
     if (format === 'hls' && Hls.isSupported()) {
       video.removeAttribute('crossorigin');
       const hls = new Hls({
@@ -151,8 +161,8 @@ export class DualDeckPlaybackEngine {
         maxBufferLength: 20,
         maxMaxBufferLength: 40,
         backBufferLength: 15,
-        manifestLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 10000,
+        manifestLoadingTimeOut: 5000,
+        fragLoadingTimeOut: 7000,
         xhrSetup: (xhr: XMLHttpRequest) => {
           for (const [name, raw] of Object.entries(source.headers || {})) {
             const lower = name.toLowerCase();
@@ -215,7 +225,18 @@ export class DualDeckPlaybackEngine {
       return;
     }
 
-    // Safari and other native-HLS browsers use their native media pipeline.
+    // MP4 uses the browser's native media pipeline with an explicit MIME type.
+    if (format === 'mp4') {
+      const mediaSource = document.createElement('source');
+      mediaSource.src = source.url;
+      mediaSource.type = source.mimeType?.toLowerCase().startsWith('video/')
+        ? source.mimeType
+        : 'video/mp4';
+      video.appendChild(mediaSource);
+      video.load();
+      return;
+    }
+    // Safari/native-HLS and other browser-native media pipelines.
     video.src = source.url;
     video.load();
   }

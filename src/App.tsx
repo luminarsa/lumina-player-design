@@ -175,7 +175,6 @@ export default function App() {
   // element. Keep one DSP graph per deck and never destroy/recreate it during
   // source handoffs.
   const dspByVideoRef = useRef<Map<HTMLVideoElement, AdaptiveAudioDsp>>(new Map());
-  const corsBlockedUrls = useRef<Set<string>>(new Set());
   const audioCapsRef = useRef<AudioCapabilities>({
     ec3: false,
     ac4: false,
@@ -198,6 +197,7 @@ export default function App() {
   const nextPromptShown = useRef(false);
   const stallCount = useRef(0);
   const sourceSwitchPosition = useRef<number | null>(null);
+  const initialPlaybackDeadlineRef = useRef<number>(0);
   const lowBufferSamples = useRef(0);
   const healthyBufferSince = useRef(0);
   const lastAdaptiveSwitch = useRef(0);
@@ -284,9 +284,9 @@ export default function App() {
     const second = videoDeckB.current;
     if (!first || !second) return;
     const engine = new DualDeckPlaybackEngine(first, second, {
-      verificationTimeoutMs: 18000,
-      stablePlaybackMs: 900,
-      minimumBufferSeconds: 0.6,
+      verificationTimeoutMs: 7000,
+      stablePlaybackMs: 450,
+      minimumBufferSeconds: 0.25,
     });
     dualDeckRef.current = engine;
     setActiveDeckId(0);
@@ -338,17 +338,13 @@ export default function App() {
   const ensureDspEngaged = useCallback(
     (profileOverride?: AudioProfileId) => {
       const v = video.current;
-      const currentUrl = source?.url || '';
-      if (!v || !currentUrl) return;
+      if (!v) return;
 
-      // Studio is true pass-through: leave the browser's native audio route
-      // untouched. Native MP4/HLS also stays outside WebAudio because a
-      // cross-origin media element without CORS can become permanently silent
-      // once createMediaElementSource() is attached.
+      // Studio is true pass-through. Native MP4 and non-HLS sources stay on
+      // the browser's native route; only HLS.js-managed media can use DSP.
       const targetProfile = profileOverride || audioProfile;
       if (
         targetProfile === 'studio' ||
-        corsBlockedUrls.current.has(currentUrl) ||
         !hls.current ||
         hls.current.media !== v
       ) {
@@ -435,6 +431,8 @@ export default function App() {
 
       const livePosition = liveVideo.currentTime || 0;
       const targetLanguage = 'en';
+      const standbyDsp = dspByVideoRef.current.get(engine.standbyVideo);
+      if (standbyDsp) void standbyDsp.resume();
       const wasPlaying = !liveVideo.paused || playing;
       sourceHandoffInFlight.current = true;
       try {
@@ -465,6 +463,7 @@ export default function App() {
         mutedFallback.current = false;
         video.current = promotedVideo;
         dspRef.current = dspByVideoRef.current.get(promotedVideo) || null;
+        if (dspRef.current) void dspRef.current.resume();
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
@@ -549,7 +548,7 @@ export default function App() {
       if (!candidate) {
         if (reason === 'error') {
           const attempts = failoverRetryCounts.current.get(failedId) || 0;
-          if (attempts < 6) {
+          if (attempts < 1) {
             failoverRetryCounts.current.set(failedId, attempts + 1);
             setBusy(true);
             setErrorMessage('');
@@ -558,7 +557,7 @@ export default function App() {
             const timer = window.setTimeout(() => {
               failoverRetryTimers.current.delete(failedId);
               void transitionSourceRef.current(failedId, 'error');
-            }, 4000);
+            }, 1200);
             failoverRetryTimers.current.set(failedId, timer);
           } else {
             setBusy(false);
@@ -619,6 +618,7 @@ export default function App() {
     setErrorMessage('');
     setStarted(false);
     playbackStartedRef.current = false;
+    initialPlaybackDeadlineRef.current = Date.now() + 15000;
     sourceTransitionPendingRef.current = false;
     setSources([]);
     setSubs([]);
@@ -652,7 +652,7 @@ export default function App() {
     let discoveryCheckTimer: number | null = null;
     let httpFallbackFinished = false;
     const discoveryStartedAt = Date.now();
-    const maxDiscoveryMs = type === 'movie' ? 20000 : 30000;
+    const maxDiscoveryMs = 12000;
 
     const startupTier = (item: StreamSource) => {
       const rank = qualityRank(item.quality);
@@ -1075,9 +1075,8 @@ export default function App() {
     setBusy(!backgroundQualitySwitch);
     setErrorMessage('');
 
-    const corsBlocked = corsBlockedUrls.current.has(source.url);
     dspRef.current = dspByVideoRef.current.get(v) || null;
-    setDspStatus(corsBlocked || !dspRef.current?.isAttachedTo(v) ? 'native-fallback' : 'active');
+    setDspStatus(!dspRef.current?.isAttachedTo(v) ? 'native-fallback' : 'active');
 
     let hasStarted = false;
     let restoredPosition = false;
@@ -1087,7 +1086,9 @@ export default function App() {
     let noVideoTimer: number | null = null;
     let startupTimeout: number | null = null;
     let playRequested = false;
-    let startupDeadline = Date.now() + 12000;
+    let startupDeadline = playbackStartedRef.current
+      ? Date.now() + 8000
+      : Math.min(Date.now() + 8000, initialPlaybackDeadlineRef.current || Date.now() + 8000);
 
     const clearStartupWatchdog = () => {
       if (startupTimeout !== null) {
@@ -1120,21 +1121,8 @@ export default function App() {
       clearNoVideoTimer();
       clearStartupWatchdog();
 
-      // CORS Safe-Guard: if crossOrigin="anonymous" caused a direct stream error,
-      // fall back cleanly to un-CORS native pass-through playback so audio never mutes or breaks.
-      if (v.getAttribute('crossorigin') === 'anonymous' && !corsBlockedUrls.current.has(source.url)) {
-        corsBlockedUrls.current.add(source.url);
-        sourceSwitchPosition.current = v.currentTime || 0;
-        playRequested = false;
-        startupDeadline = Date.now() + 10000;
-        setDspStatus('native-fallback');
-        failoverStarted = false;
-        v.removeAttribute('crossorigin');
-        resetStartupWatchdog();
-        v.src = source.url;
-        v.load();
-        return;
-      }
+      // Native media playback does not require CORS access to media bytes.
+      v.removeAttribute('crossorigin');
 
       failedUrls.current.add(source.url);
       sourceSwitchPosition.current = v.currentTime || 0;
@@ -1312,8 +1300,8 @@ export default function App() {
         maxBufferSize: 40 * 1000 * 1000,
         backBufferLength: 10,
         startFragPrefetch: true,
-        manifestLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 12000,
+        manifestLoadingTimeOut: 5000,
+        fragLoadingTimeOut: 7000,
         xhrSetup: (xhr: XMLHttpRequest) => {
           applyHlsRequestHeaders(xhr, source.headers);
         },
@@ -1429,11 +1417,7 @@ export default function App() {
       v.load();
     } else {
       dualDeckRef.current?.setActiveHls(null, source);
-      if (!corsBlocked) {
-        v.crossOrigin = 'anonymous';
-      } else {
-        v.removeAttribute('crossorigin');
-      }
+      v.removeAttribute('crossorigin');
       v.preload = 'auto';
       v.src = source.url;
       v.onerror = tryFallbackOrFailover;
