@@ -246,12 +246,20 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const { code: langCode, name: language, available } = resolveVariantLanguage(variant, serverName, resolver);
     const quality = qualityLabel(variant, resolver);
 
-    const declaredType = str(variant.type || variant.format || resolver?.format || details.format, 'unknown').toLowerCase();
-    const sourceType = isMp4Url(url, undefined, declaredType)
+    // Preserve all format hints instead of letting a generic `type` field
+    // hide a more useful `format: mp4` or MIME declaration.
+    const declaredType = [
+      variant.type, variant.format, resolver?.format, details.format,
+      variant.mime_type, variant.mimeType, details.mime_type, details.mimeType,
+    ].filter(Boolean).map(value => String(value).toLowerCase()).join(' ');
+    const declaredMime = str(
+      variant.mime_type || variant.mimeType || details.mime_type || details.mimeType
+    );
+    const sourceType = isMp4Url(url, declaredMime, declaredType)
       ? 'mp4'
-      : isHlsUrl(url, undefined, declaredType)
+      : isHlsUrl(url, declaredMime, declaredType)
         ? 'hls'
-        : declaredType;
+        : declaredType || 'unknown';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -291,8 +299,8 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       mimeType: sourceType === 'hls'
         ? 'application/vnd.apple.mpegurl'
         : sourceType === 'mp4'
-          ? 'video/mp4'
-          : str(variant.mime_type || variant.mimeType),
+          ? (declaredMime.startsWith('video/') ? declaredMime : 'video/mp4')
+          : declaredMime,
       headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
     });
   };
