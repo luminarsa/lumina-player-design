@@ -182,7 +182,7 @@ export default function App() {
               : '';
             handleFailure('Stream playback error: ' + message + headerHint);
           });
-          if (closed) {
+          if (closed || thisAttempt !== attemptId) {
             await player.destroy();
             return;
           }
