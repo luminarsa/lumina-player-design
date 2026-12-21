@@ -27,7 +27,7 @@ Examples:
 ></iframe>
 ```
 
-Autoplay is enforced by default; there is no autoplay query parameter. Native browser audio is the default playback route. Optional DSP profiles are only activated when explicitly selected by the viewer; DSP initialization or suspension must not prevent normal native playback. Lumina applies a fail-closed **No Sound – No Play** startup gate: it does not mark playback successful until the browser exposes evidence of decoded audio or an enabled audio track with advancing playback. If audio cannot be verified, Lumina pauses and reloads that source once, then rejects it and tries the next source. The player never intentionally falls back to muted playback. If the browser blocks audible autoplay, the normal Play action retries inside a user gesture. Browser/OS speaker mute and physical speaker output cannot be measured reliably by web pages, so the guard verifies browser-visible audio decoding/track evidence rather than claiming to measure sound at the speakers.
+Autoplay follows normal browser policy; there is no autoplay query parameter. Lumina starts playback unmuted and uses the browser's native audio output by default. If the browser blocks autoplay, the normal Play action retries inside a user gesture.
 
 ## Embed customization
 
@@ -145,3 +145,8 @@ Test multiple sources rather than relying on a single title. Compare Shaka and H
 ## Parent website origin
 
 Configure `VITE_PARENT_SITE_URL` in the Render Static Site environment to the exact origin of the website embedding the player, for example `https://lumina-tv-wa.onrender.com` (no trailing slash). The player uses this origin as the `postMessage` target and accepts `LUMINA_CONFIG` only from this origin. Update this environment variable when the parent website domain changes, then trigger a new deploy because Vite environment variables are embedded at build time. If unset, wildcard messaging remains enabled for local development only.
+
+
+## Playback engine
+
+Lumina uses HLS.js for HLS streams when Media Source Extensions are available, with native HLS as a browser fallback. MP4, M4V, WebM and other browser-supported progressive formats use the native HTML media element directly. MPEG-DASH is only attempted where the browser reports native DASH support; the Shaka dependency and mandatory audio verification gate have been removed. The player UI, source selection, English-first preference, adaptive source fallback and 1080p–1440p startup preference remain in place.
