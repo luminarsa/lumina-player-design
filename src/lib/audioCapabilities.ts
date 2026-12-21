@@ -2,6 +2,7 @@ import { normalizeLanguageCode } from './language';
 
 export interface AudioCapabilities {
   ec3: boolean;
+  ac3: boolean;
   ac4: boolean;
   aac51: boolean;
   opus51: boolean;
@@ -25,6 +26,7 @@ export interface HlsAudioTrackInfo {
 
 const DEFAULT_CAPABILITIES: AudioCapabilities = {
   ec3: false,
+  ac3: false,
   ac4: false,
   aac51: false,
   opus51: false,
@@ -34,8 +36,9 @@ const DEFAULT_CAPABILITIES: AudioCapabilities = {
 };
 
 async function queryDecoding(contentType: string, channels: string): Promise<boolean> {
+  const mediaSourceSupports = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(contentType);
   if (typeof navigator === 'undefined' || !navigator.mediaCapabilities?.decodingInfo) {
-    return false;
+    return mediaSourceSupports;
   }
   try {
     const result = await navigator.mediaCapabilities.decodingInfo({
@@ -47,7 +50,7 @@ async function queryDecoding(contentType: string, channels: string): Promise<boo
         samplerate: 48000,
       },
     });
-    return Boolean(result.supported);
+    return Boolean(result.supported || mediaSourceSupports);
   } catch {
     return false;
   }
@@ -62,9 +65,11 @@ export function detectAudioCapabilities(): Promise<AudioCapabilities> {
     if (typeof navigator === 'undefined' || !navigator.mediaCapabilities?.decodingInfo) {
       return DEFAULT_CAPABILITIES;
     }
-    const [ec3_6, ec3_2, ac4_6, aac_6, opus_6, aac_2, opus_2] = await Promise.all([
+    const [ec3_6, ec3_2, ac3_6, ac3_2, ac4_6, aac_6, opus_6, aac_2, opus_2] = await Promise.all([
       queryDecoding('audio/mp4; codecs="ec-3"', '6'),
       queryDecoding('audio/mp4; codecs="ec-3"', '2'),
+      queryDecoding('audio/mp4; codecs="ac-3"', '6'),
+      queryDecoding('audio/mp4; codecs="ac-3"', '2'),
       queryDecoding('audio/mp4; codecs="ac-4"', '6'),
       queryDecoding('audio/mp4; codecs="mp4a.40.2"', '6'),
       queryDecoding('audio/webm; codecs="opus"', '6'),
@@ -73,15 +78,17 @@ export function detectAudioCapabilities(): Promise<AudioCapabilities> {
     ]);
 
     const ec3 = ec3_6 || ec3_2;
+    const ac3 = ac3_6 || ac3_2;
     const ac4 = ac4_6;
     const maxChannels = ec3_6 || ac4_6 || aac_6 || opus_6 ? 6 : 2;
 
     return {
       ec3,
+      ac3,
       ac4,
       aac51: aac_6,
       opus51: opus_6,
-      aac: aac_2 || aac_6 || true,
+      aac: aac_2 || aac_6,
       opus: opus_2 || opus_6,
       maxChannels,
     };
@@ -103,6 +110,7 @@ function parseChannelsFromTrack(track: any): number {
 
 function parseCodecFromTrack(track: any): string {
   const raw = String(track?.audioCodec || track?.codecs || track?.attrs?.CODECS || '').toLowerCase();
+  if (/ac-?3|ac3|dolby digital(?! plus)/i.test(raw) || /ac-?3|ac3|dolby digital(?! plus)/i.test(String(track?.name || track?.label || ''))) return 'ac-3';
   if (/ec-?3|dd\+|eac3/i.test(raw) || /dd\+|eac-?3|ec-?3|atmos/i.test(String(track?.name || ''))) return 'ec-3';
   if (/ac-?4/i.test(raw) || /ac-?4/i.test(String(track?.name || ''))) return 'ac-4';
   if (/opus/i.test(raw)) return 'opus';
@@ -112,6 +120,7 @@ function parseCodecFromTrack(track: any): string {
 
 function isCodecSupported(codec: string, channels: number, caps: AudioCapabilities): boolean {
   if (codec === 'ec-3') return caps.ec3;
+  if (codec === 'ac-3') return caps.ac3;
   if (codec === 'ac-4') return caps.ac4;
   if (channels > 2 && codec === 'opus') return caps.opus51 || caps.opus;
   if (channels > 2 && codec === 'mp4a.40.2') return caps.aac51 || caps.aac;
