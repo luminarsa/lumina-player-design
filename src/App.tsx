@@ -95,6 +95,85 @@ function estimatedNetworkQualityCap(): number {
   return 360;
 }
 
+function enableNativeAudioTrack(video: HTMLVideoElement): void {
+  const tracks = (video as HTMLVideoElement & {
+    audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean } };
+  }).audioTracks;
+  if (!tracks?.length) return;
+  let chosen = -1;
+  for (let index = 0; index < tracks.length; index++) {
+    const track = tracks[index];
+    if (track.enabled && chosen < 0) chosen = index;
+    if (String(track.language || '').toLowerCase().startsWith('en')) {
+      chosen = index;
+      break;
+    }
+  }
+  if (chosen < 0) chosen = 0;
+  for (let index = 0; index < tracks.length; index++) tracks[index].enabled = index === chosen;
+}
+
+function getBufferedAhead(video: HTMLVideoElement): number {
+  const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  try {
+    for (let index = video.buffered.length - 1; index >= 0; index--) {
+      const start = video.buffered.start(index);
+      const end = video.buffered.end(index);
+      if (current >= start - 0.5 && current <= end + 0.5) return Math.max(0, end - current);
+      if (end < current) break;
+    }
+  } catch { /* Some mobile media engines expose incomplete TimeRanges. */ }
+  return 0;
+}
+
+async function waitForBufferedAhead(
+  video: HTMLVideoElement,
+  targetSeconds: number,
+  timeoutMs = 18000,
+  cancelled: () => boolean = () => false,
+): Promise<number> {
+  const target = Math.max(3, targetSeconds);
+  return new Promise(resolve => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.clearInterval(poll);
+      window.clearTimeout(timeout);
+      video.removeEventListener('progress', check);
+      video.removeEventListener('canplay', check);
+      video.removeEventListener('timeupdate', check);
+      video.removeEventListener('loadeddata', check);
+      resolve(getBufferedAhead(video));
+    };
+    const check = () => {
+      if (cancelled()) return finish();
+      const ahead = getBufferedAhead(video);
+      const remaining = Number.isFinite(video.duration) ? Math.max(0, video.duration - video.currentTime) : Infinity;
+      const needed = Math.min(target, remaining);
+      if (video.ended || (ahead >= needed && ahead >= Math.min(3, needed)) ||
+          (video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA && ahead >= Math.min(4, needed))) finish();
+    };
+    const poll = window.setInterval(check, 250);
+    const timeout = window.setTimeout(finish, timeoutMs);
+    video.addEventListener('progress', check);
+    video.addEventListener('canplay', check);
+    video.addEventListener('timeupdate', check);
+    video.addEventListener('loadeddata', check);
+    check();
+  });
+}
+
+function mobileStartupBufferTarget(): number {
+  const connection = (navigator as Navigator & {
+    connection?: { downlink?: number; effectiveType?: string };
+  }).connection;
+  const type = String(connection?.effectiveType || '').toLowerCase();
+  const downlink = Number(connection?.downlink || 0);
+  if (type === 'slow-2g' || type === '2g' || type === '3g' || (downlink > 0 && downlink < 2)) return 6;
+  return isMobilePlayback() ? 10 : 12;
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const shakaRef = useRef<Awaited<ReturnType<typeof loadWithShaka>> | null>(null);
@@ -132,6 +211,7 @@ export default function App() {
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
   const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
+  const [audioUnlocked, setAudioUnlocked] = useState(() => !isMobilePlayback());
 
 
 
@@ -264,6 +344,28 @@ export default function App() {
     } else setDspStatus('native-fallback');
   };
 
+  const enableMobileAudio = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    // This must run directly in the tap/click handler: mobile browsers gate
+    // audible media playback on a trusted user gesture.
+    video.defaultMuted = false;
+    video.muted = false;
+    video.volume = 1;
+    setVolume(1);
+    const playback = video.play();
+    void playback.then(() => {
+      setAudioUnlocked(true);
+      setAutoplayBlocked(false);
+      setError('');
+      setPlaying(true);
+    }).catch(() => {
+      // Keep the explicit prompt visible so the user can retry from a gesture.
+      setAudioUnlocked(false);
+      setAutoplayBlocked(true);
+    });
+  };
+
   const selectAudioProfile = (profile: AudioProfileId) => {
     setAudioProfile(profile);
     ensureDspEngaged(profile);
@@ -366,7 +468,9 @@ export default function App() {
         video.load();
       }
       await waitForReady();
+      enableNativeAudioTrack(video);
       await seekTo(position);
+      await waitForBufferedAhead(video, mobileStartupBufferTarget(), 22000);
       try {
         await video.play();
         setAutoplayBlocked(false);
@@ -585,6 +689,13 @@ export default function App() {
         const playWhenReady = async () => {
           if (closed) return;
           try {
+            enableNativeAudioTrack(video);
+            const bufferedAhead = await waitForBufferedAhead(video, mobileStartupBufferTarget(), 20000, () => closed || thisAttempt !== attemptId);
+            if (closed || thisAttempt !== attemptId) return;
+            if (bufferedAhead < 2.5 && !video.ended && activeCandidateIndex + 1 < candidateQueue.length) {
+              handleFailure('The source could not build enough startup buffer. Trying a lower-bitrate source.');
+              return;
+            }
             await video.play();
             if (!closed) {
               setAutoplayBlocked(false);
@@ -627,7 +738,7 @@ export default function App() {
       adaptiveWaitTimer = window.setTimeout(() => {
         adaptiveWaitTimer = null;
         if (closed || manualSwitchRef.current || !video || video.paused) return;
-        if (Date.now() - lastAdaptiveSwitchAt < 18000) return;
+        if (Date.now() - lastAdaptiveSwitchAt < 9000) return;
         const current = activeSourceRef.current || selected;
         const currentRank = qualityRank(current?.quality || current?.advertisedQuality);
         if (!current || !currentRank) return;
@@ -645,7 +756,7 @@ export default function App() {
         activeCandidateIndex = Math.max(0, candidateQueue.findIndex(source => source.id === next.id));
         showSourceNotice(`Network is struggling. Switching from ${current.quality || 'current quality'} to ${next.quality || 'a lower quality'} to keep playback smooth.`);
         void selectSource(next);
-      }, 4200);
+      }, 3200);
     };
 
     const onWaiting = () => scheduleAdaptiveDownshift();
@@ -971,6 +1082,12 @@ export default function App() {
         ) : <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>}
       </div>}
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
+      {isMobilePlayback() && !audioUnlocked && !busy && !error && (
+        <div className="mobile-audio-prompt">
+          <span>Sound may be blocked by your mobile browser.</span>
+          <button type="button" onClick={enableMobileAudio}><Volume2 size={18} /> Enable sound</button>
+        </div>
+      )}
       {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
       {!busy && activeDockMenu === 'audioMode' && (

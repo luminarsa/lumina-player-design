@@ -57,18 +57,24 @@ export async function loadWithShaka(
   else if (!estimatedBandwidth) estimatedBandwidth = mobile ? 2_500_000 : 5_000_000;
   if (connection?.saveData) estimatedBandwidth = Math.min(estimatedBandwidth, 1_500_000);
   player.configure({
+    preferredAudioLanguage: 'en',
     abr: {
       enabled: true,
       defaultBandwidthEstimate: Math.max(300_000, estimatedBandwidth),
-      bandwidthDowngradeTarget: 0.85,
-      bandwidthUpgradeTarget: 0.95,
-      switchInterval: 8,
+      // Step down early when measured throughput is close to the selected variant.
+      bandwidthDowngradeTarget: 0.95,
+      bandwidthUpgradeTarget: 0.92,
+      switchInterval: 4,
     },
     streaming: {
-      // A little more buffer on mobile absorbs short cellular throughput dips.
-      bufferingGoal: mobile ? 20 : 12,
-      rebufferingGoal: mobile ? 2.5 : 1.5,
-      bufferBehind: mobile ? 15 : 10,
+      // Keep a substantial forward buffer to absorb mobile network jitter.
+      bufferingGoal: mobile ? 35 : 30,
+      rebufferingGoal: mobile ? 7 : 6,
+      bufferBehind: mobile ? 30 : 20,
+      stallEnabled: true,
+      stallThreshold: 1.5,
+      stallSkip: 0.1,
+      gapDetectionThreshold: 0.5,
     },
   });
   applyRequestHeaders(player, source.headers);
@@ -85,6 +91,15 @@ export async function loadWithShaka(
 
   try {
     await player.load(source.url);
+    // Some manifests expose multiple variants, including video-only variants.
+    // Ensure the active variant actually carries an audio stream whenever one
+    // is available, preferring English without excluding other languages.
+    const variants = player.getVariantTracks();
+    const withAudio = variants.filter(track => track.audioId !== null && track.audioId !== undefined);
+    if (withAudio.length && !variants.some(track => track.active && track.audioId !== null && track.audioId !== undefined)) {
+      const preferred = withAudio.find(track => String(track.language || '').toLowerCase().startsWith('en')) || withAudio[0];
+      player.selectVariantTrack(preferred, true);
+    }
     return player;
   } catch (error) {
     await player.destroy();
