@@ -122,6 +122,20 @@ function sourceHasNoAudioTrack(
   if (nativeTracks && typeof nativeTracks.length === 'number') {
     return nativeTracks.length === 0;
   }
+
+  // Chromium-based browsers often omit AudioTrackList but implement
+  // captureStream(). Its audio track list lets us inspect progressive MP4,
+  // M4V and WebM sources without routing playback through Web Audio.
+  if (typeof video.captureStream === 'function') {
+    try {
+      const captured = video.captureStream();
+      const hasAudio = captured.getAudioTracks().length > 0;
+      captured.getTracks().forEach(track => track.stop());
+      return !hasAudio;
+    } catch {
+      // Cross-browser capture restrictions leave the result unknown.
+    }
+  }
   return null;
 }
 
