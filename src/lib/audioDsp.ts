@@ -40,7 +40,7 @@ export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   },
 ];
 
-const STORAGE_KEY = 'lumina_audio_profile';
+const STORAGE_KEY = 'lumina_audio_profile_v2';
 
 export function loadSavedAudioProfile(): AudioProfileId {
   try {
