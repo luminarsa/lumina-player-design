@@ -184,6 +184,12 @@ export default function App() {
     }, 4000);
   };
   useEffect(() => () => { if (controlsTimer.current !== null) window.clearTimeout(controlsTimer.current); }, []);
+  useEffect(() => {
+    if (!playing) return;
+    if (controlsTimer.current !== null) window.clearTimeout(controlsTimer.current);
+    controlsTimer.current = window.setTimeout(() => setControlsVisible(false), 4000);
+    return () => { if (controlsTimer.current !== null) window.clearTimeout(controlsTimer.current); };
+  }, [playing]);
 
   const selectSource = async (source: StreamSource) => {
     const video = videoRef.current;
@@ -349,8 +355,13 @@ export default function App() {
               setBusy(false);
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                setAutoplayBlocked(true);
-                setError('');
+                video.muted = true;
+                try {
+                  await video.play();
+                  if (!closed) { setAutoplayBlocked(false); setBusy(false); setError(''); }
+                } catch {
+                  if (!closed) { setAutoplayBlocked(true); setBusy(false); setError(''); }
+                }
               } else {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
@@ -473,9 +484,6 @@ export default function App() {
     }
     window.location.assign(url.toString());
   };
-  const fmt = (value: number) => Number.isFinite(value)
-    ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0') : '0:00';
-
   return (
     <main className="player-shell" style={{ '--accent': accentCss } as React.CSSProperties & { '--accent': string }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
