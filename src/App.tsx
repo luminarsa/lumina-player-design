@@ -101,7 +101,7 @@ export default function App() {
         setBusy(false);
         setError(sourceList.length === 0
           ? 'The MSA returned no usable source URLs within the 6-second source window.'
-          : `The MSA returned ${sourceList.length} source(s), but none used a supported format. Supported formats: HLS, DASH, MP4, M4V, WebM and MKV.`);
+          : `The MSA returned ${sourceList.length} source(s), but none used a supported format. Supported formats: HLS, DASH, MP4, M4V, WebM and MKV. Reported types: ${[...new Set(sourceList.map(source => source.mimeType || source.sourceType || 'unknown'))].join(', ')}.`);
         return;
       }
       selectedOnce = true;
@@ -206,7 +206,9 @@ export default function App() {
           const counts = ['HLS', 'DASH', 'MP4', 'M4V', 'WebM', 'MKV'].map(format =>
             `${format} ${sourceList.filter(source => formatName(source) === format).length}`
           );
-          setSourceSummary(counts.join(' · '));
+          const headerSources = sourceList.filter(source => Object.keys(source.headers || {}).length > 0).length;
+          const proxySources = sourceList.filter(source => Boolean(source.proxyUrl)).length;
+          setSourceSummary([...counts, `Headers ${headerSources}`, `Proxy URLs ${proxySources}`].join(' · '));
         }
         if (message.type === 'complete') chooseBest();
       };
