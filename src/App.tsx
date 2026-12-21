@@ -432,9 +432,6 @@ export default function App() {
         }
 
         const promotedVideo = await engine.commitStandby(wasPlaying);
-        promotedVideo.volume = volume;
-        promotedVideo.muted = volume <= 0;
-        mutedFallback.current = false;
         if (selectedUrl !== target.url) {
           setSources(prev => prev.map((item, index) => index === targetIndex
             ? { ...item, url: selectedUrl, fallbackUrl: '', candidateUrls: [selectedUrl] }
