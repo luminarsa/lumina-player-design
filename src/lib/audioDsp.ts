@@ -109,6 +109,7 @@ export class AdaptiveAudioDsp {
   private nativeFallback = false;
   private directRouteActive = false;
   private dspGraphReady = false;
+  private contextStateHandler: (() => void) | null = null;
   private destroyed = false;
 
   public attach(video: HTMLVideoElement, profile: AudioProfileId): boolean {
@@ -166,6 +167,8 @@ export class AdaptiveAudioDsp {
       source.connect(inputGain);
       this.directRouteActive = true;
       this.dspGraphReady = true;
+      this.contextStateHandler = () => this.activateDspRoute();
+      ctx.addEventListener('statechange', this.contextStateHandler);
       this.inputGain = inputGain;
       this.limiter = limiter;
       this.profileGains = {
@@ -195,6 +198,8 @@ export class AdaptiveAudioDsp {
         this.ctx = ctx;
         this.video = video;
         this.source = source;
+        if (this.contextStateHandler) ctx.removeEventListener('statechange', this.contextStateHandler);
+        this.contextStateHandler = null;
         this.nativeFallback = true;
         this.directRouteActive = true;
         this.dspGraphReady = false;
@@ -492,6 +497,10 @@ export class AdaptiveAudioDsp {
   public destroy(): void {
     this.destroyed = true;
     try {
+      if (this.ctx && this.contextStateHandler) {
+        this.ctx.removeEventListener('statechange', this.contextStateHandler);
+      }
+      this.contextStateHandler = null;
       this.source?.disconnect();
       this.inputGain?.disconnect();
       this.limiter?.disconnect();
