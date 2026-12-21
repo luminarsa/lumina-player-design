@@ -367,13 +367,16 @@ export default function App() {
       }
       await waitForReady();
       await seekTo(position);
-      try { await video.play(); }
-      catch (reason) {
+      try {
+        await video.play();
+        setAutoplayBlocked(false);
+      } catch (reason) {
         if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
-          video.muted = true;
-          await video.play();
-          setAutoplayBlocked(false);
-        } else throw reason;
+          // Do not silently continue muted. Wait for an explicit Play gesture.
+          setAutoplayBlocked(true);
+          return;
+        }
+        throw reason;
       }
       if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
       if ('requestVideoFrameCallback' in video) {
@@ -591,18 +594,10 @@ export default function App() {
               setBusy(false);
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                video.muted = true;
-                try {
-                  await video.play();
-                  if (!closed) {
-                    if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-                    setAutoplayBlocked(false);
-                    setBusy(false);
-                    setError('');
-                  }
-                } catch {
-                  if (!closed) { setAutoplayBlocked(true); setBusy(false); setError(''); }
-                }
+                // Autoplaying muted video looks like successful playback but
+                // is silent. Ask for a real user gesture instead.
+                setAutoplayBlocked(true);
+                setError('');
               } else {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
@@ -833,8 +828,10 @@ export default function App() {
   const toggle = () => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused) void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
-    else video.pause();
+    if (video.paused) {
+      video.muted = false;
+      void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
+    } else video.pause();
   };
   const fmt = (value: number) => Number.isFinite(value)
     ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0')
@@ -890,6 +887,7 @@ export default function App() {
     if (!video) return;
     if (video.paused) {
       setOverlayMounted(false);
+      video.muted = false;
       void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else { video.pause(); setOverlayMounted(true); }
   };
