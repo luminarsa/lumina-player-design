@@ -492,6 +492,12 @@ export default function App() {
             } catch (audioError) {
               video.pause();
               audioVerifiedRef.current = false;
+              if (audioError instanceof Error &&
+                  audioError.message.includes('No usable audio track') && audioRetry < 1) {
+                await destroyCurrent();
+                await loadCandidate(candidate, position, onFatal, audioRetry + 1);
+                return;
+              }
               await restorePrevious(
                 audioError instanceof Error ? audioError.message : 'Audio could not be verified',
                 video.currentTime || resumeAt
