@@ -32,6 +32,7 @@ import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib
 import { DualDeckPlaybackEngine } from './lib/dualDeckPlayback';
 import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
+import { MAX_INITIAL_SOURCE_ATTEMPTS, nextStartupCandidate, rankStartupCandidates } from './lib/startupScheduler';
 import type { StreamSource, SubtitleTrack } from './types';
 import { LuminaTelemetry } from './lib/telemetry';
 import PausedExperience from './PausedExperience';
@@ -187,6 +188,8 @@ export default function App() {
   const manualHlsAudioTrack = useRef<number | null>(null);
 
   const failed = useRef<Set<string>>(new Set());
+  // Prevent startup failover from walking the same candidate queue repeatedly.
+  const startupAttemptedIdsRef = useRef<Set<string>>(new Set());
   const failedUrls = useRef<Set<string>>(new Set());
   const failoverRetryTimers = useRef<Map<string, number>>(new Map());
   const failoverRetryCounts = useRef<Map<string, number>>(new Map());
@@ -526,11 +529,20 @@ export default function App() {
       if (reason === 'error') failed.current.add(failedId);
       else { downgraded.current.add(failedId); hasDowngraded.current = true; }
 
+      const startupQueueActive = !playbackStartedRef.current;
       const pool = sources.map((s, i) => ({
         s, i, rank: qualityRank(s.quality),
         sameLang: normalizeLanguageCode(s.languageCode) === targetLang,
         compatibleLang: sourceMatchesLanguage(s, targetLang),
-      })).filter(x => x.i !== active && !failed.current.has(x.s.id) && !downgraded.current.has(x.s.id));
+      })).filter(x =>
+        x.i !== active &&
+        !failed.current.has(x.s.id) &&
+        !downgraded.current.has(x.s.id) &&
+        (!startupQueueActive || (
+          startupAttemptedIdsRef.current.size < MAX_INITIAL_SOURCE_ATTEMPTS &&
+          !startupAttemptedIdsRef.current.has(x.s.id)
+        ))
+      );
       let candidatePool = pool.filter(x => x.compatibleLang);
       if (!candidatePool.length && reason === 'downgrade') {
         candidatePool = pool.filter(x => sourceMatchesLanguage(x.s, current?.languageCode || targetLang));
@@ -544,7 +556,11 @@ export default function App() {
             Number(b.sameLang) - Number(a.sameLang)
           );
       const fallbackRanked = ranked;
-      const candidate = fallbackRanked[0];
+      const candidate = startupQueueActive
+        ? nextStartupCandidate(fallbackRanked.map(item => item.s), startupAttemptedIdsRef.current, item => sourceMatchesLanguage(item, targetLang))
+          ? fallbackRanked.find(item => item.s.id === nextStartupCandidate(fallbackRanked.map(entry => entry.s), startupAttemptedIdsRef.current, item => sourceMatchesLanguage(item, targetLang))?.id)
+          : undefined
+        : fallbackRanked[0];
       if (!candidate) {
         if (reason === 'error') {
           const attempts = failoverRetryCounts.current.get(failedId) || 0;
@@ -579,6 +595,7 @@ export default function App() {
         if (sourceNoticeTimer.current !== null) window.clearTimeout(sourceNoticeTimer.current);
         sourceNoticeTimer.current = window.setTimeout(() => { setSourceFallbackNotice(''); sourceNoticeTimer.current = null; }, 7000);
       }
+      if (startupQueueActive && candidate) startupAttemptedIdsRef.current.add(candidate.s.id);
       lastAdaptiveSwitch.current = Date.now();
       lowBufferSamples.current = 0;
       healthyBufferSince.current = 0;
@@ -633,6 +650,7 @@ export default function App() {
     failoverRetryTimers.current.clear();
     failoverRetryCounts.current.clear();
     failed.current.clear();
+    startupAttemptedIdsRef.current.clear();
     failedUrls.current.clear();
     downgraded.current.clear();
     hasDowngraded.current = false;
@@ -654,23 +672,8 @@ export default function App() {
     const discoveryStartedAt = Date.now();
     const maxDiscoveryMs = 12000;
 
-    const startupTier = (item: StreamSource) => {
-      const rank = qualityRank(item.quality);
-      if (rank >= 1080 && rank <= 1440) return 0; // preferred startup middle ground
-      if (rank >= 720 && rank < 1080) return 1;   // quicker fallback when no middle tier exists
-      if (rank === 0) return 2;                   // unknown quality, after known 720p+
-      if (rank > 1440) return 3;                   // 2K/4K/8K: upgrade after playback starts
-      return 4;
-    };
-    const orderSources = (items: StreamSource[]) => items
-      .filter(item => sourceMatchesLanguage(item, 'en'))
-      .sort((a, b) =>
-        startupTier(a) - startupTier(b) ||
-        (startupTier(a) === 0 || startupTier(a) === 1 || startupTier(a) === 4
-          ? qualityRank(b.quality) - qualityRank(a.quality)
-          : qualityRank(a.quality) - qualityRank(b.quality)) ||
-        Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
-      );
+    const orderSources = (items: StreamSource[]) =>
+      rankStartupCandidates(items, item => sourceMatchesLanguage(item, 'en'));
 
     const hasEnglishSource = () => accumulatedSources.some(item => sourceMatchesLanguage(item, 'en'));
 
@@ -698,6 +701,7 @@ export default function App() {
       }
 
       accumulatedSources = [...ordered, ...accumulatedSources.filter(item => !sourceMatchesLanguage(item, 'en'))];
+      startupAttemptedIdsRef.current = new Set(ordered[0] ? [ordered[0].id] : []);
       activeLanguageRef.current = 'en';
       setSources(ordered);
       setActive(0);
