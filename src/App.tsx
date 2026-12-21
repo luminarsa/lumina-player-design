@@ -416,7 +416,7 @@ export default function App() {
       sourceHandoffInFlight.current = true;
       try {
         sourceTransitionPendingRef.current = true;
-        const candidates = [...new Set([target.url, target.fallbackUrl || '', target.directUrl || '', target.proxyUrl || '', ...(target.candidateUrls || [])].filter(Boolean))].slice(0, 5);
+        const candidates = [...new Set([target.url, target.fallbackUrl || '', target.directUrl || '', ...(target.candidateUrls || [])].filter(Boolean))].slice(0, 5);
         let probe: Awaited<ReturnType<DualDeckPlaybackEngine['prepareStandby']>> | null = null;
         let selectedUrl = target.url;
         for (const candidateUrl of candidates) {
@@ -434,7 +434,7 @@ export default function App() {
         const promotedVideo = await engine.commitStandby(wasPlaying);
         if (selectedUrl !== target.url) {
           setSources(prev => prev.map((item, index) => index === targetIndex
-            ? { ...item, url: selectedUrl, fallbackUrl: selectedUrl === target.directUrl ? (target.proxyUrl || '') : (target.directUrl || ''), candidateUrls: target.candidateUrls || [target.directUrl || '', target.proxyUrl || ''].filter(Boolean) }
+            ? { ...item, url: selectedUrl, fallbackUrl: target.fallbackUrl || '', candidateUrls: target.candidateUrls || [target.directUrl || ''].filter(Boolean) }
             : item));
         }
         promotedVideo.volume = volume;
@@ -1088,14 +1088,9 @@ export default function App() {
 
       failedUrls.current.add(source.url);
       sourceSwitchPosition.current = v.currentTime || 0;
-      const nextCandidate = [source.fallbackUrl || '', source.proxyUrl || '', source.directUrl || '', ...(source.candidateUrls || [])].find(
+      const nextCandidate = [source.fallbackUrl || '', source.directUrl || '', ...(source.candidateUrls || [])].find(
         u => !!u && !failedUrls.current.has(u)
       );
-      // If direct playback failed and we are moving to the MSA proxy, allow one
-      // final direct retry if the proxy itself also fails (e.g. transient CDN error).
-      if (nextCandidate && source.proxyUrl && nextCandidate === source.proxyUrl && source.directUrl) {
-        failedUrls.current.delete(source.directUrl);
-      }
       if (nextCandidate) {
         setSources(prev =>
           prev.map((item, i) => (i === active ? { ...item, url: nextCandidate, fallbackUrl: '' } : item))

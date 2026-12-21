@@ -19,6 +19,15 @@ function safeDecode(value: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+function isProxyRelayUrl(value: string): boolean {
+  try {
+    const pathname = new URL(value).pathname;
+    return /\/(?:api\/stream\/proxy|api\/proxy\/stream)(?:\/|$)/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function isHlsUrl(url: string, mimeType?: string, sourceType?: string): boolean {
   if (/mpegurl|m3u8|hls/i.test(sourceType || '') || /mpegurl/i.test(mimeType || '')) return true;
   return /\.m3u8(?:[?#&\s]|$)/i.test(url) || /\.m3u8(?:[?#&\s]|$)/i.test(safeDecode(url));
@@ -68,7 +77,7 @@ function qualityLabel(variant: any, resolver: any): string {
 function candidateUrl(candidate: any): string {
   if (typeof candidate === 'string') return candidate.trim();
   if (candidate && typeof candidate === 'object') {
-    return str(candidate.url || candidate.proxy_url || candidate.original_url || candidate.src).trim();
+    return str(candidate.url || candidate.original_url || candidate.src).trim();
   }
   return '';
 }
@@ -76,11 +85,11 @@ function candidateUrl(candidate: any): string {
 function normalizeSubtitle(track: any, index: number, base: string): SubtitleTrack | null {
   if (!track || typeof track !== 'object') return null;
   const details = track.url_details || {};
-  const primaryRaw = str(details.proxy_url || track.url || track.link || track.file).trim();
+  const primaryRaw = str(details.upstream_url || details.original_url || track.url || track.link || track.file).trim();
   if (!primaryRaw) return null;
 
   const url = absolute(primaryRaw, base);
-  const directRaw = str(details.original_url || details.upstream_url || track.url).trim();
+  const directRaw = str(details.upstream_url || details.original_url || track.url).trim();
   const fallbackUrl = directRaw && absolute(directRaw, base) !== url ? absolute(directRaw, base) : undefined;
 
   const rawCode = normalizeLanguageCode(track.language_code) !== 'und'
@@ -200,26 +209,27 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
   const processVariant = (variant: any, resolver: any, index: number) => {
     if (!variant || typeof variant !== 'object') return;
     const details = variant.url_details || {};
-    const rawCandidates: string[] = Array.isArray(details.playback_candidates)
-      ? details.playback_candidates.map(candidateUrl).filter(Boolean)
-      : [];
-    const original = str(variant.url || details.original_url || details.upstream_url).trim();
-    const proxy = str(details.proxy_url).trim();
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
+    const rawCandidates: string[] = Array.isArray(details.playback_candidates)
+      ? details.playback_candidates
+          .filter((candidate: any) => {
+            if (candidate && typeof candidate === 'object' && /proxy/i.test(str(candidate.kind))) return false;
+            return !isProxyRelayUrl(candidateUrl(candidate));
+          })
+          .map(candidateUrl)
+          .filter(Boolean)
+      : [];
+    const directRaw = str(
+      details.upstream_url ||
+      (urlKind === 'zxc_proxy' || urlKind === 'unplayable_proxy' ? '' : details.original_url || variant.url) ||
+      rawCandidates[0]
+    ).trim();
+    const url = directRaw ? absolute(directRaw, base) : '';
+    if (!/^https?:\/\//i.test(url) || isProxyRelayUrl(url)) return;
 
-    const orderedUrls: unknown[] = urlKind === 'direct'
-      ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
-      : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
-
-    const selected = orderedUrls
-      .map((value: unknown) => str(value).trim())
-      .find((value: string) => /^https?:\/\//i.test(value) || value.startsWith('/'));
-    const url = selected ? absolute(selected, base) : (original ? absolute(original, base) : '');
-    if (!/^https?:\/\//i.test(url)) return;
-
-    const fallbackUrl = orderedUrls
-      .map(value => str(value).trim())
-      .find((value: string) => (/^https?:\/\//i.test(value) || value.startsWith('/')) && absolute(value, base) !== url) || '';
+    const fallbackUrl = rawCandidates
+      .map(value => absolute(value, base))
+      .find(value => /^https?:\/\//i.test(value) && value !== url) || '';
 
     addSubtitleList(variant.available_subtitles);
     addSubtitleList(variant.resolver_subtitles);
@@ -263,15 +273,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       id: `${resolverId}-${index}-${streamMap.size}`,
       resolverId,
       url,
-      directUrl: absolute(str(details.upstream_url || details.original_url || original), base),
-      proxyUrl: details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : (urlKind === 'zxc_proxy' && details.proxy_url ? absolute(str(details.proxy_url), base) : undefined),
+      directUrl: url,
       fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
       candidateUrls: [...new Set([
         url,
-        absolute(str(details.upstream_url || details.original_url || original), base),
-        ...rawCandidates.map((value: string) => absolute(value, base)),
-        details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : '',
-        proxy ? absolute(proxy, base) : ''
+        ...rawCandidates.map((value: string) => absolute(value, base))
       ].filter(Boolean))],
       title: serverName,
       serverName,
