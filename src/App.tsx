@@ -106,12 +106,22 @@ function attachHlsPlayback(
         hls.loadLevel = preferred.index;
         hls.autoLevelCapping = highest.index;
       }
-      const english = hls.audioTracks.findIndex(track => isEnglishCode(track.lang || track.name));
-      if (english >= 0) hls.audioTrack = english;
+      const tracks = hls.audioTracks || [];
+      const english = tracks.findIndex(track => isEnglishCode(track.lang || track.name));
+      const chosen = english >= 0 ? english : tracks.length ? 0 : -1;
+      if (chosen >= 0) hls.audioTrack = chosen;
+      console.info('[Lumina audio] HLS manifest audio tracks', tracks.map((track, index) => ({
+        index, name: track.name, lang: track.lang, default: track.default, channels: track.channels
+      })), 'selected:', chosen);
     });
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
-      const english = hls.audioTracks.findIndex(track => isEnglishCode(track.lang || track.name));
-      if (english >= 0 && hls.audioTrack !== english) hls.audioTrack = english;
+      const tracks = hls.audioTracks || [];
+      const english = tracks.findIndex(track => isEnglishCode(track.lang || track.name));
+      const chosen = english >= 0 ? english : tracks.length ? 0 : -1;
+      if (chosen >= 0 && hls.audioTrack !== chosen) hls.audioTrack = chosen;
+      console.info('[Lumina audio] HLS audio tracks updated', tracks.map((track, index) => ({
+        index, name: track.name, lang: track.lang, default: track.default, channels: track.channels
+      })), 'selected:', chosen);
     });
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (data.fatal) onFatal(data.details || data.type || 'HLS playback error');
@@ -159,9 +169,12 @@ function estimatedNetworkQualityCap(): number {
 
 function enableNativeAudioTrack(video: HTMLVideoElement): void {
   const tracks = (video as HTMLVideoElement & {
-    audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean } };
+    audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean; id?: string; label?: string } };
   }).audioTracks;
-  if (!tracks?.length) return;
+  if (!tracks?.length) {
+    console.info('[Lumina audio] Native audioTracks API unavailable; browser default track selection retained.');
+    return;
+  }
   let chosen = -1;
   for (let index = 0; index < tracks.length; index++) {
     const track = tracks[index];
@@ -173,6 +186,9 @@ function enableNativeAudioTrack(video: HTMLVideoElement): void {
   }
   if (chosen < 0) chosen = 0;
   for (let index = 0; index < tracks.length; index++) tracks[index].enabled = index === chosen;
+  console.info('[Lumina audio] Native audio tracks', Array.from({ length: tracks.length }, (_, index) => ({
+    index, language: tracks[index].language, label: tracks[index].label, enabled: tracks[index].enabled
+  })), 'selected:', chosen);
 }
 
 export default function App() {
@@ -312,6 +328,14 @@ export default function App() {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setSourceNotice(''), 5000);
   };
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      video.volume = Math.max(0, Math.min(1, volume));
+      if (volume > 0) video.muted = false;
+    }
+  }, [volume]);
 
   useEffect(() => {
     saveAudioProfile(audioProfile);
@@ -631,9 +655,9 @@ export default function App() {
         video.replaceChildren();
         video.preload = 'auto';
         video.defaultMuted = false;
-        video.volume = volume;
-        video.defaultMuted = false;
+        video.volume = 1;
         video.muted = false;
+        setVolume(1);
 
         const useProxy = Boolean(source.proxyUrl && requiresProxyForHeaders(source));
         const playbackSource = useProxy ? { ...source, url: source.proxyUrl! } : source;
@@ -665,7 +689,19 @@ export default function App() {
         const playWhenReady = async () => {
           if (closed || thisAttempt !== attemptId) return;
           try {
+            video.defaultMuted = false;
+            video.muted = false;
+            video.volume = Math.max(0, Math.min(1, volume));
             enableNativeAudioTrack(video);
+            console.info('[Lumina audio] Playback starting', {
+              source: source.serverName || source.title,
+              format: source.sourceType,
+              declaredLanguage: source.languageCode || source.language,
+              readyState: video.readyState,
+              muted: video.muted,
+              volume: video.volume,
+              nativeAudioTrackCount: (video as HTMLVideoElement & { audioTracks?: { length: number } }).audioTracks?.length ?? 'not exposed'
+            });
             // Start as soon as the browser reports playable media. Let the
             // browser and HLS.js continue filling buffers during playback.
             await video.play();
@@ -985,6 +1021,7 @@ export default function App() {
         onPlaying={event => {
           event.currentTarget.defaultMuted = false;
           event.currentTarget.muted = false;
+          if (event.currentTarget.volume <= 0) event.currentTarget.volume = 1;
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
           // Resume a previously suspended audio context whenever playback
           // returns to the foreground; native mobile playback remains intact.
