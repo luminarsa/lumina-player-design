@@ -158,9 +158,9 @@ export function selectOptimalHlsAudioTrack(
 
   // English is mandatory for Lumina playback. Never silently choose a
   // non-English or unlabelled track when an English track is unavailable.
-  const languageCandidates = langTarget === 'en'
-    ? parsed.filter(track => track.lang.split('-')[0] === 'en')
-    : parsed.filter(track => track.lang.split('-')[0] === langTarget);
+  const languageCandidates = langTarget
+    ? parsed.filter(track => track.lang.split('-')[0] === langTarget)
+    : parsed;
   if (langTarget && !languageCandidates.length) return -1;
   const candidates = languageCandidates.filter(track => track.supported);
   const pool = candidates.length ? candidates : languageCandidates;
