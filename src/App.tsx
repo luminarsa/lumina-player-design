@@ -577,6 +577,7 @@ export default function App() {
     let startupSelectionLocked = false;
     let startupSelectionTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
+    let startupNoEnglishTimer: number | null = null;
 
     const orderSources = (items: StreamSource[]) => items
       .filter(item => sourceMatchesLanguage(item, 'en'))
@@ -600,6 +601,10 @@ export default function App() {
       if (startupFallbackTimer !== null) {
         window.clearTimeout(startupFallbackTimer);
         startupFallbackTimer = null;
+      }
+      if (startupNoEnglishTimer !== null) {
+        window.clearTimeout(startupNoEnglishTimer);
+        startupNoEnglishTimer = null;
       }
 
       accumulatedSources = [...ordered, ...accumulatedSources.filter(item => !sourceMatchesLanguage(item, 'en'))];
@@ -775,10 +780,18 @@ export default function App() {
       }
     }, 3000);
 
+    startupNoEnglishTimer = window.setTimeout(() => {
+      if (!startupSelectionLocked && !hasEnglishSource()) {
+        setBusy(false);
+        setErrorMessage('No English-language source is available for this title.');
+      }
+    }, 10000);
+
     return () => {
       stopped = true;
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
+      if (startupNoEnglishTimer !== null) window.clearTimeout(startupNoEnglishTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
