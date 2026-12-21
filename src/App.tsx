@@ -240,13 +240,13 @@ export default function App() {
 
   useEffect(() => () => { dspRef.current?.destroy(); dspRef.current = null; }, []);
 
-  const ensureDspEngaged = (profile: AudioProfileId, explicitSelection = false) => {
+  const ensureDspEngaged = (profile: AudioProfileId) => {
     const video = videoRef.current;
     if (!video) return;
-    // Mobile browsers are more likely to suspend Web Audio during media
-    // autoplay/background transitions. Keep native audio as the default
-    // mobile route; DSP can be enabled deliberately from the Audio Mode menu.
-    if (isMobilePlayback() && !explicitSelection) {
+    // Mobile browsers can suspend Web Audio during autoplay, calls and
+    // background transitions. Keep the media element's native audio route
+    // on mobile so the user never loses sound when an AudioContext is paused.
+    if (isMobilePlayback()) {
       setDspStatus('native-fallback');
       return;
     }
@@ -266,7 +266,7 @@ export default function App() {
 
   const selectAudioProfile = (profile: AudioProfileId) => {
     setAudioProfile(profile);
-    ensureDspEngaged(profile, true);
+    ensureDspEngaged(profile);
     setActiveDockMenu(null);
   };
   useEffect(() => {
@@ -635,7 +635,6 @@ export default function App() {
         const current = activeSourceRef.current || selected;
         const currentRank = qualityRank(current?.quality || current?.advertisedQuality);
         if (!current || !currentRank) return;
-        const cap = estimatedNetworkQualityCap();
         // Rebuffering always permits a one-tier step down. A network estimate
         // can trigger the same behavior when the active source exceeds capacity.
         const lower = sourceList.filter(source => isSupportedTestFormat(source) &&
@@ -987,7 +986,7 @@ export default function App() {
               </button>;
             })}
           </div>
-          {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Audio enhancement effects may be unavailable for this source or device.</p>}
+          {dspStatus === 'native-fallback' && <p className="dock-menu-note">{isMobilePlayback() ? 'Native mobile audio is active for reliability. Mobile browsers can suspend enhanced audio processing, so Lumina keeps the original audio route to prevent silence.' : 'Native browser audio is active. Audio enhancement effects may be unavailable for this source or device.'}</p>}
           <p className="dock-menu-note">Enhancement modes process decoded audio. Studio Pass-Through adds no EQ or effects, but bit-perfect encoded bitstream passthrough cannot be guaranteed in browser playback.</p>
         </div>
       )}
