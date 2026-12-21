@@ -10,7 +10,7 @@ export interface AudioProfileDefinition {
 export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   {
     id: 'spatial20',
-    label: '2.0 Spatial',
+    label: '2.0 Spatial (Default)',
     shortLabel: '2.0 Spatial',
     description: 'Wider stereo soundstage with centered dialogue.',
   },
@@ -18,7 +18,7 @@ export const AUDIO_PROFILES: AudioProfileDefinition[] = [
     id: 'studio',
     label: 'Studio Pass-Through',
     shortLabel: 'Studio',
-    description: 'No EQ or added effects; preserves the decoded source mix.',
+    description: 'No EQ or added effects; uses the cleanest available browser/device audio route.',
   },
   {
     id: 'headphone',
