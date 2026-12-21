@@ -840,3 +840,38 @@ input[type=range]{accent-color:var(--accent)}
    deck remains mounted and decodes off-screen without changing the player UI. */
 .video.video-active{opacity:1;z-index:0;pointer-events:auto}
 .video.video-standby{opacity:0;z-index:0;pointer-events:none}
+
+/* TMDB-backed branded loading artwork and copy. */
+.loading-experience{
+  position:absolute;inset:0;z-index:9;display:flex;align-items:center;gap:clamp(24px,5vw,76px);
+  padding:clamp(24px,8vw,120px);
+  background-color:#050505;background-size:cover;background-position:center;
+}
+.loading-poster{
+  width:clamp(150px,22vw,310px);max-height:68vh;object-fit:cover;border-radius:12px;
+  box-shadow:0 20px 70px #000b;flex:0 0 auto;
+}
+.loading-copy{max-width:min(58vw,780px);display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.loading-copy h1{font-size:clamp(26px,4vw,54px);line-height:1.08;margin:0;color:#fff}
+.loading-copy h1 small{display:block;font-size:.48em;color:#ddd;margin-top:10px}
+.loading-copy p{font-size:clamp(14px,1.4vw,19px);line-height:1.6;color:#ccc;max-width:720px;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;margin:0}
+.loading-meta{font-size:13px;color:#bbb}
+.loading-status{display:flex;align-items:center;gap:12px;margin-top:12px;color:#fff;font-weight:650}
+.loading-status .spin{color:var(--accent);stroke:var(--accent)}
+.loading-copy>small{color:#999;font-size:11px}
+.player-shell button:focus-visible,.player-shell [tabindex="0"]:focus-visible,.player-shell input:focus-visible{
+  outline:3px solid var(--accent);outline-offset:3px;
+}
+@media(max-width:700px){
+  .loading-experience{flex-direction:column;justify-content:center;align-items:flex-start;padding:24px;gap:18px;overflow:auto}
+  .loading-poster{width:min(36vw,150px);max-height:28vh}
+  .loading-copy{max-width:100%}
+  .loading-copy p{-webkit-line-clamp:4}
+}
+
+
+/* Actions shown when the requested title has no playable Lumina source. */
+.unavailable-actions{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;pointer-events:auto}
+.unavailable-actions button{min-width:124px;min-height:46px;padding:12px 20px;border:1px solid #ffffff55;border-radius:8px;background:#ffffff12;color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.unavailable-actions .unavailable-retry{background:#f4f4f4;color:#111;border-color:#f4f4f4}
+.unavailable-actions button:hover,.unavailable-actions button:focus-visible{filter:brightness(1.12);outline:2px solid #fff;outline-offset:3px}

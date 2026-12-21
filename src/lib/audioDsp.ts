@@ -1,4 +1,4 @@
-export type AudioProfileId = 'studio' | 'spatial' | 'cinema' | 'dialogue';
+export type AudioProfileId = 'spatial20' | 'studio' | 'headphone' | 'cinema' | 'dialogue';
 
 export interface AudioProfileDefinition {
   id: AudioProfileId;
@@ -9,43 +9,49 @@ export interface AudioProfileDefinition {
 
 export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   {
+    id: 'spatial20',
+    label: '2.0 Spatial (Default)',
+    shortLabel: '2.0 Spatial',
+    description: 'Wider stereo soundstage with centered dialogue.',
+  },
+  {
     id: 'studio',
     label: 'Studio Pass-Through',
     shortLabel: 'Studio',
-    description: 'Bit-accurate routing with zero EQ alteration',
+    description: 'No EQ or added effects; uses the cleanest available browser/device audio route.',
   },
   {
-    id: 'spatial',
+    id: 'headphone',
     label: 'Headphone Spatial',
-    shortLabel: 'Spatial',
-    description: 'Binaural 3D soundstage with clear center dialogue',
+    shortLabel: 'Headphones',
+    description: 'Binaural 3D soundstage with clear center dialogue.',
   },
   {
     id: 'cinema',
     label: 'Cinema / TV Enhance',
     shortLabel: 'Cinema',
-    description: 'Deep 65Hz warmth, separated mids, crisp 10kHz highs',
+    description: 'Deep 65Hz warmth, separated mids, crisp 10kHz highs.',
   },
   {
     id: 'dialogue',
     label: 'Clear Dialogue / Night',
     shortLabel: 'Dialogue',
-    description: 'Dynamic leveling with 2.5kHz vocal presence boost',
+    description: 'Dynamic leveling with 2.5kHz vocal presence boost.',
   },
 ];
 
-const STORAGE_KEY = 'lumina_audio_profile';
+const STORAGE_KEY = 'lumina_audio_profile_v2';
 
 export function loadSavedAudioProfile(): AudioProfileId {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === 'studio' || saved === 'spatial' || saved === 'cinema' || saved === 'dialogue') {
+    if (saved === 'spatial20' || saved === 'studio' || saved === 'headphone' || saved === 'cinema' || saved === 'dialogue') {
       return saved;
     }
   } catch {
     // Ignore storage restriction errors
   }
-  return 'studio';
+  return 'spatial20';
 }
 
 export function saveAudioProfile(profile: AudioProfileId): void {
@@ -99,7 +105,7 @@ export class AdaptiveAudioDsp {
   private inputGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private profileGains: Record<AudioProfileId, GainNode> | null = null;
-  private currentProfile: AudioProfileId = 'studio';
+  private currentProfile: AudioProfileId = 'spatial20';
   private nativeFallback = false;
   private destroyed = false;
 
@@ -136,10 +142,14 @@ export class AdaptiveAudioDsp {
       limiter.release.value = 0.08;
       const studioGain = ctx.createGain();
       inputGain.connect(studioGain);
-      studioGain.connect(limiter);
-      const spatialGain = ctx.createGain();
-      this.buildSpatialGraph(ctx, inputGain, spatialGain);
-      spatialGain.connect(limiter);
+      // Studio keeps a unity-gain route with no EQ, limiter or spatial processing.
+      studioGain.connect(ctx.destination);
+      const spatial20Gain = ctx.createGain();
+      this.buildStereoSpatialGraph(ctx, inputGain, spatial20Gain);
+      spatial20Gain.connect(limiter);
+      const headphoneGain = ctx.createGain();
+      this.buildSpatialGraph(ctx, inputGain, headphoneGain);
+      headphoneGain.connect(limiter);
       const cinemaGain = ctx.createGain();
       this.buildCinemaGraph(ctx, inputGain, cinemaGain);
       cinemaGain.connect(limiter);
@@ -152,8 +162,9 @@ export class AdaptiveAudioDsp {
       this.inputGain = inputGain;
       this.limiter = limiter;
       this.profileGains = {
+        spatial20: spatial20Gain,
         studio: studioGain,
-        spatial: spatialGain,
+        headphone: headphoneGain,
         cinema: cinemaGain,
         dialogue: dialogueGain,
       };
@@ -180,6 +191,51 @@ export class AdaptiveAudioDsp {
       }
       return false;
     }
+  }
+
+  private buildStereoSpatialGraph(ctx: AudioContext, input: AudioNode, output: GainNode): void {
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    input.connect(splitter);
+
+    // Keep the shared center content stable while gently widening stereo ambience.
+    const center = ctx.createGain();
+    center.gain.value = 0.5;
+    splitter.connect(center, 0);
+    splitter.connect(center, 1);
+
+    const centerAnchor = ctx.createGain();
+    centerAnchor.gain.value = 0.92;
+    center.connect(centerAnchor);
+    centerAnchor.connect(merger, 0, 0);
+    centerAnchor.connect(merger, 0, 1);
+
+    const sideLeft = ctx.createGain();
+    sideLeft.gain.value = 0.56;
+    const sideRight = ctx.createGain();
+    sideRight.gain.value = -0.56;
+    splitter.connect(sideLeft, 0);
+    splitter.connect(sideRight, 1);
+
+    const sideBus = ctx.createGain();
+    sideBus.gain.value = 1;
+    sideLeft.connect(sideBus);
+    sideRight.connect(sideBus);
+
+    const sideHighPass = ctx.createBiquadFilter();
+    sideHighPass.type = 'highpass';
+    sideHighPass.frequency.value = 120;
+    sideBus.connect(sideHighPass);
+
+    const left = ctx.createGain();
+    const right = ctx.createGain();
+    left.gain.value = 1;
+    right.gain.value = -1;
+    sideHighPass.connect(left);
+    sideHighPass.connect(right);
+    left.connect(merger, 0, 0);
+    right.connect(merger, 0, 1);
+    merger.connect(output);
   }
 
   private buildSpatialGraph(ctx: AudioContext, input: AudioNode, output: GainNode): void {

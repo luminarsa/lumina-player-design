@@ -34,8 +34,23 @@ export function isHlsUrl(url: string, mimeType?: string, sourceType?: string): b
 }
 
 export function isMp4Url(url: string, mimeType?: string, sourceType?: string): boolean {
-  if (/mp4/i.test(sourceType || '') || /mp4/i.test(mimeType || '')) return true;
-  return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
+  if (/mp4|m4v/i.test(sourceType || '') || /video\/(?:mp4|x-m4v)/i.test(mimeType || '')) return true;
+  return /\.(?:mp4|m4v)(?:[?#&\s]|$)/i.test(url) || /\.(?:mp4|m4v)(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isWebmUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/webm/i.test(sourceType || '') || /video\/webm/i.test(mimeType || '')) return true;
+  return /\.webm(?:[?#&\s]|$)/i.test(url) || /\.webm(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isDashUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/dash/i.test(sourceType || '') || /application\/dash\+xml/i.test(mimeType || '')) return true;
+  return /\.mpd(?:[?#&\s]|$)/i.test(url) || /\.mpd(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/matroska|x-matroska|mkv/i.test(sourceType || '') || /matroska|x-matroska/i.test(mimeType || '')) return true;
+  return /\.mkv(?:[?#&\s]|$)/i.test(url) || /\.mkv(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
 function cleanServerName(raw: string): string {
@@ -210,26 +225,38 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     if (!variant || typeof variant !== 'object') return;
     const details = variant.url_details || {};
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
-    const rawCandidates: string[] = Array.isArray(details.playback_candidates)
+    const playbackCandidates = Array.isArray(details.playback_candidates)
       ? details.playback_candidates
-          .filter((candidate: any) => {
-            if (candidate && typeof candidate === 'object' && /proxy/i.test(str(candidate.kind))) return false;
-            return !isProxyRelayUrl(candidateUrl(candidate));
-          })
-          .map(candidateUrl)
-          .filter(Boolean)
       : [];
+    const proxyRaw = str(
+      details.proxy_url ||
+      details.msa_proxy_url ||
+      variant.proxy_url ||
+      variant.proxyUrl ||
+      variant.msa_proxy_url ||
+      variant.metadata?.proxy_url ||
+      variant.metadata?.msa_proxy_url ||
+      playbackCandidates.find((candidate: any) =>
+        candidate && typeof candidate === 'object' && /proxy|relay/i.test(str(candidate.kind))
+      )?.url
+    ).trim();
+    const rawCandidates = playbackCandidates
+      .filter((candidate: any) => !(candidate && typeof candidate === 'object' && /proxy|relay/i.test(str(candidate.kind))))
+      .map(candidateUrl)
+      .filter((value: string) => value && !isProxyRelayUrl(value));
     const directRaw = str(
       details.upstream_url ||
       (urlKind === 'zxc_proxy' || urlKind === 'unplayable_proxy' ? '' : details.original_url || variant.url) ||
       rawCandidates[0]
     ).trim();
     const url = directRaw ? absolute(directRaw, base) : '';
-    if (!/^https?:\/\//i.test(url) || isProxyRelayUrl(url)) return;
+    const proxyUrl = proxyRaw ? absolute(proxyRaw, base) : '';
+    const playableUrl = url || (proxyUrl && /^https?:\/\//i.test(proxyUrl) ? proxyUrl : '');
+    if (!/^https?:\/\//i.test(playableUrl) || (isProxyRelayUrl(playableUrl) && playableUrl !== proxyUrl)) return;
 
     const fallbackUrl = rawCandidates
-      .map(value => absolute(value, base))
-      .find(value => /^https?:\/\//i.test(value) && value !== url) || '';
+      .map((value: string) => absolute(value, base))
+      .find((value: string) => /^https?:\/\//i.test(value) && value !== url) || '';
 
     addSubtitleList(variant.available_subtitles);
     addSubtitleList(variant.resolver_subtitles);
@@ -255,11 +282,18 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const declaredMime = str(
       variant.mime_type || variant.mimeType || details.mime_type || details.mimeType
     );
-    const sourceType = isMp4Url(url, declaredMime, declaredType)
-      ? 'mp4'
-      : isHlsUrl(url, declaredMime, declaredType)
-        ? 'hls'
-        : declaredType || 'unknown';
+    const formatUrl = url || str(details.original_url || variant.url);
+    const sourceType = isHlsUrl(formatUrl, declaredMime, declaredType)
+      ? 'hls'
+      : isDashUrl(formatUrl, declaredMime, declaredType)
+        ? 'dash'
+        : isMkvUrl(formatUrl, declaredMime, declaredType)
+          ? 'mkv'
+          : isMp4Url(formatUrl, declaredMime, declaredType)
+            ? 'mp4'
+            : isWebmUrl(formatUrl, declaredMime, declaredType)
+              ? 'webm'
+              : 'unsupported';
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -274,17 +308,48 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       return;
     }
 
-    const metadataHeaders = variant.metadata?.request_headers || variant.metadata?.headers || resolver?.metadata?.request_headers;
+    const headerSource =
+      variant.request_headers ||
+      variant.headers ||
+      variant.metadata?.request_headers ||
+      variant.metadata?.headers ||
+      details.request_headers ||
+      details.headers ||
+      resolver?.request_headers ||
+      resolver?.metadata?.request_headers ||
+      resolver?.metadata?.headers;
+    const metadataHeaders: Record<string, string> =
+      headerSource && typeof headerSource === 'object' && !Array.isArray(headerSource)
+        ? { ...headerSource }
+        : {};
+    const referer = str(
+      variant.referer || variant.referrer ||
+      variant.metadata?.referer || variant.metadata?.referrer ||
+      details.referer || details.referrer ||
+      resolver?.metadata?.referer || resolver?.metadata?.referrer
+    ).trim();
+    const origin = str(
+      variant.origin || variant.metadata?.origin ||
+      details.origin || resolver?.metadata?.origin
+    ).trim();
+    if (referer && !Object.keys(metadataHeaders).some(name => name.toLowerCase() === 'referer')) {
+      metadataHeaders.Referer = referer;
+    }
+    if (origin && !Object.keys(metadataHeaders).some(name => name.toLowerCase() === 'origin')) {
+      metadataHeaders.Origin = origin;
+    }
     const resolverId = str(resolver?.id || resolver?.resolve_engine || 'source');
 
     streamMap.set(dedupeKey, {
       id: `${resolverId}-${index}-${streamMap.size}`,
       resolverId,
-      url,
-      directUrl: url,
+      url: playableUrl,
+      directUrl: url || undefined,
+      proxyUrl: proxyUrl && /^https?:\/\//i.test(proxyUrl) ? proxyUrl : undefined,
       fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
       candidateUrls: [...new Set([
         url,
+        proxyUrl,
         ...rawCandidates.map((value: string) => absolute(value, base))
       ].filter(Boolean))],
       title: serverName,
@@ -298,17 +363,24 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       urlKind,
       mimeType: sourceType === 'hls'
         ? 'application/vnd.apple.mpegurl'
-        : sourceType === 'mp4'
-          ? (declaredMime.startsWith('video/') ? declaredMime : 'video/mp4')
-          : declaredMime,
-      headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
+        : sourceType === 'mkv'
+          ? 'video/x-matroska'
+          : sourceType === 'dash'
+            ? 'application/dash+xml'
+            : sourceType === 'mp4'
+              ? 'video/mp4'
+              : sourceType === 'webm'
+                ? 'video/webm'
+                : declaredMime,
+      headers: Object.keys(metadataHeaders).length ? metadataHeaders : undefined
     });
   };
 
   for (const resolver of payload.results || []) {
     if (!resolver || typeof resolver !== 'object') continue;
     addSubtitleList(resolver.subtitles);
-    if (resolver.success === false) continue;
+    // A resolver may report success=false while still returning usable variants.
+    // Validate each variant independently instead of discarding the whole result.
     const variants = Array.isArray(resolver.variants) ? resolver.variants : [];
     for (let i = 0; i < variants.length; i++) {
       processVariant(variants[i], resolver, i);
