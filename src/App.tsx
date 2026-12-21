@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { AudioLines, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
@@ -485,7 +486,7 @@ export default function App() {
     window.location.assign(url.toString());
   };
   return (
-    <main className="player-shell" style={{ '--accent': accentCss } as React.CSSProperties & { '--accent': string }} onPointerMove={revealControls}>
+    <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
         onPlaying={() => { setBusy(false); setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false); }}
         onPause={() => setPlaying(false)}
