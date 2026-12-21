@@ -939,6 +939,7 @@ export default function App() {
             })}
           </div>
           {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Processing effects may be unavailable for this source or device.</p>}
+          <p className="dock-menu-note">Dolby and surround playback depend on the source, browser, operating system and connected audio device. Spatial, Cinema and Dialogue modes process decoded audio and may prevent native bitstream passthrough.</p>
         </div>
       )}
       {!busy && <div className={'control-dock ' + (controlsVisible || activeDockMenu ? 'visible' : '')}>
