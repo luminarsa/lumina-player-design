@@ -1091,6 +1091,11 @@ export default function App() {
       const nextCandidate = [source.fallbackUrl || '', source.proxyUrl || '', source.directUrl || '', ...(source.candidateUrls || [])].find(
         u => !!u && !failedUrls.current.has(u)
       );
+      // If direct playback failed and we are moving to the MSA proxy, allow one
+      // final direct retry if the proxy itself also fails (e.g. transient CDN error).
+      if (nextCandidate && source.proxyUrl && nextCandidate === source.proxyUrl && source.directUrl) {
+        failedUrls.current.delete(source.directUrl);
+      }
       if (nextCandidate) {
         setSources(prev =>
           prev.map((item, i) => (i === active ? { ...item, url: nextCandidate, fallbackUrl: '' } : item))
