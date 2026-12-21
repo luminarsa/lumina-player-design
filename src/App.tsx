@@ -499,8 +499,11 @@ export default function App() {
       const ranked = reason === 'downgrade'
         ? candidatePool.filter(x => currentRank > 0 && x.rank > 0 && x.rank < currentRank)
             .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
-        : [...candidatePool].sort((a, b) => Number(b.sameLang) - Number(a.sameLang) || b.rank - a.rank ||
-            Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode)));
+        : [...candidatePool].sort((a, b) =>
+            b.rank - a.rank ||
+            Number(b.s.urlKind === 'direct') - Number(a.s.urlKind === 'direct') ||
+            Number(b.sameLang) - Number(a.sameLang)
+          );
       const fallbackRanked = ranked;
       const candidate = fallbackRanked[0];
       if (!candidate) {
