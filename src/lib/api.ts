@@ -24,26 +24,39 @@ export async function loadMedia(
   signal: AbortSignal
 ): Promise<AggregatorResponse> {
   const base = baseUrl.replace(/\/+$/, '');
+  const requestController = new AbortController();
+  const abortFromParent = () => requestController.abort();
+  if (signal.aborted) requestController.abort();
+  else signal.addEventListener('abort', abortFromParent, { once: true });
+  const timeout = window.setTimeout(() => requestController.abort(), 12000);
   const path = request.mediaType === 'movie'
     ? '/api/sources/movie/' + encodeURIComponent(request.tmdbId)
     : '/api/sources/tv/' + encodeURIComponent(request.tmdbId) + '/' + request.season + '/' + request.episode;
 
-  const response = await fetch(base + path, {
-    method: 'GET',
-    signal,
-    headers: { Accept: 'application/json' }
-  });
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const body = await response.json();
-      detail = typeof body.detail === 'string' ? ': ' + body.detail : '';
-    } catch { /* response may not be JSON */ }
-    throw new Error('Media Source Aggregator returned HTTP ' + response.status + detail);
+  try {
+    const response = await fetch(base + path, {
+      method: 'GET',
+      signal: requestController.signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const body = await response.json();
+        detail = typeof body.detail === 'string' ? ': ' + body.detail : '';
+      } catch { /* response may not be JSON */ }
+      throw new Error('Media Source Aggregator returned HTTP ' + response.status + detail);
+    }
+    return await response.json() as AggregatorResponse;
+  } catch (error) {
+    if (requestController.signal.aborted && !signal.aborted) {
+      throw new Error('Media Source Aggregator request timed out after 12 seconds');
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener('abort', abortFromParent);
   }
-
-  return await response.json() as AggregatorResponse;
 }
 
 
