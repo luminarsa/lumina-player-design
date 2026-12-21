@@ -134,12 +134,8 @@ function resolveVariantLanguage(variant: any, serverName: string): {
     primaryCode = detectLanguageFromHint(variant?.metadata?.label);
   }
 
-  // Unlabeled / codec-only default releases (like 4K VidLink HEVC, VidZee Peak, Hexa Delta, XPass)
-  // represent the default original English release.
-  if (primaryCode === 'und') {
-    primaryCode = 'en';
-  }
-
+  // Missing language metadata is unknown, not English. The player must not
+  // guess a language because the source has no explicit language declaration.
   const audioTracks = Array.isArray(variant?.audio_tracks) ? variant.audio_tracks : [];
   const trackLanguages = audioTracks
     .map((track: any) => normalizeLanguageCode(track?.language_code || track?.language || track?.lang))

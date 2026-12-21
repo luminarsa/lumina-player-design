@@ -148,8 +148,11 @@ function findBestSubtitleIndex(subtitles: SubtitleTrack[], languageCode: string)
 function sourceMatchesLanguage(source: StreamSource, languageCode: string): boolean {
   const target = normalizeLanguageCode(languageCode);
   if (target === 'und') return false;
-  if (normalizeLanguageCode(source.languageCode || source.language) === target) return true;
-  return (source.availableLanguages || []).some(l => normalizeLanguageCode(l) === target);
+  const primaryLanguage = normalizeLanguageCode(source.languageCode || source.language);
+  if (primaryLanguage === target) return true;
+  // Only HLS sources can safely select an alternate declared audio track.
+  return isHlsUrl(source.url, source.mimeType, source.sourceType) &&
+    (source.availableLanguages || []).some(l => normalizeLanguageCode(l) === target);
 }
 
 export default function App() {
@@ -196,12 +199,10 @@ export default function App() {
   const qualityModeRef = useRef<'auto' | 'manual'>('auto');
   const activeLanguageRef = useRef<string>('en');
   const manualSourceSelectionPending = useRef(false);
-  const upgradeProbeInFlight = useRef(false);
   const sourceHandoffInFlight = useRef(false);
   const backgroundQualitySwitchRef = useRef(false);
   const sourceTransitionPendingRef = useRef(false);
   const transitionSourceRef = useRef<(failedId: string, reason: 'downgrade' | 'error') => void>(() => {});
-  const upgradeAttempted = useRef<Set<string>>(new Set());
 
   const [videoKey, setVideoKey] = useState(0);
   const [currentSeason, setCurrentSeason] = useState(initialSeason);
@@ -217,7 +218,6 @@ export default function App() {
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
-  const [qualityProbeTick, setQualityProbeTick] = useState(0);
   const playbackStartedRef = useRef(false);
   const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
   const [controlsVisible, setControlsVisible] = useState(false);
@@ -407,19 +407,10 @@ export default function App() {
       if (expectedSourceId && sources[active]?.id !== expectedSourceId) return false;
 
       const livePosition = liveVideo.currentTime || 0;
-      const targetLanguage = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
+      const targetLanguage = 'en';
       const wasPlaying = !liveVideo.paused || playing;
       sourceHandoffInFlight.current = true;
       try {
-        // Startup and automatic-upgrade probes share the same standby deck.
-        // Let an in-flight probe observe cancellation and release that deck
-        // before manual selection or recovery starts its own verification.
-        let waitCount = 0;
-        while (upgradeProbeInFlight.current && waitCount < 150) {
-          await new Promise<void>(resolve => window.setTimeout(resolve, 100));
-          waitCount += 1;
-        }
-        if (upgradeProbeInFlight.current) return false;
         sourceTransitionPendingRef.current = true;
         const probe = await engine.prepareStandby(target, livePosition, targetLanguage);
         if (!probe.playable || video.current !== liveVideo || (expectedSourceId && sources[active]?.id !== expectedSourceId)) {
@@ -488,7 +479,7 @@ export default function App() {
     async (failedId: string, reason: 'downgrade' | 'error') => {
       const current = sources[active];
       const currentRank = qualityRank(current?.quality);
-      const targetLang = qualityModeRef.current === 'manual' ? activeLanguageRef.current : 'en';
+      const targetLang = 'en';
       if (reason === 'error') failed.current.add(failedId);
       else { downgraded.current.add(failedId); hasDowngraded.current = true; }
 
@@ -501,16 +492,12 @@ export default function App() {
       if (!candidatePool.length && reason === 'downgrade') {
         candidatePool = pool.filter(x => sourceMatchesLanguage(x.s, current?.languageCode || targetLang));
       }
-      if (!candidatePool.length && reason === 'error') candidatePool = pool;
       const ranked = reason === 'downgrade'
         ? candidatePool.filter(x => currentRank > 0 && x.rank > 0 && x.rank < currentRank)
             .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
         : [...candidatePool].sort((a, b) => Number(b.sameLang) - Number(a.sameLang) || b.rank - a.rank ||
             Number(isEnglishCode(b.s.languageCode)) - Number(isEnglishCode(a.s.languageCode)));
-      const fallbackRanked = reason === 'downgrade' && !ranked.length
-        ? candidatePool.filter(x => currentRank <= 0 || x.rank <= currentRank)
-            .sort((a, b) => b.rank - a.rank || Number(b.sameLang) - Number(a.sameLang))
-        : ranked;
+      const fallbackRanked = ranked;
       const candidate = fallbackRanked[0];
       if (!candidate) {
         if (reason === 'error') { setBusy(false); setErrorMessage(unavailableMessage()); }
@@ -588,30 +575,24 @@ export default function App() {
     let accumulatedSubtitles: SubtitleTrack[] = [];
     let subtitleSelectionInitialized = false;
     let startupSelectionLocked = false;
-    let startupSelectedSourceId: string | null = null;
     let startupSelectionTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
+    let startupNoEnglishTimer: number | null = null;
 
-    const startupTier = (value: unknown) => {
-      const rank = qualityRank(value);
-      if (rank >= 1080 && rank <= 1440) return 0;
-      if (rank > 0 && rank < 1080) return 1;
-      if (rank > 1440) return 2;
-      return 3;
-    };
-    const orderSources = (items: StreamSource[]) => [...items].sort((a, b) =>
-      Number(sourceMatchesLanguage(b, 'en')) - Number(sourceMatchesLanguage(a, 'en')) ||
-      startupTier(a.quality) - startupTier(b.quality) ||
-      (startupTier(a.quality) === 0
-        ? qualityRank(b.quality) - qualityRank(a.quality)
-        : startupTier(a.quality) === 1
-          ? qualityRank(b.quality) - qualityRank(a.quality)
-          : qualityRank(a.quality) - qualityRank(b.quality)) ||
-      Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
-    );
+    const orderSources = (items: StreamSource[]) => items
+      .filter(item => sourceMatchesLanguage(item, 'en'))
+      .sort((a, b) =>
+        qualityRank(b.quality) - qualityRank(a.quality) ||
+        Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
+      );
+
+    const hasEnglishSource = () => accumulatedSources.some(item => sourceMatchesLanguage(item, 'en'));
 
     const lockStartupSelection = () => {
-      if (startupSelectionLocked || stopped || !accumulatedSources.length) return;
+      if (startupSelectionLocked || stopped) return false;
+      const ordered = orderSources(accumulatedSources);
+      if (!ordered.length) return false;
+
       startupSelectionLocked = true;
       if (startupSelectionTimer !== null) {
         window.clearTimeout(startupSelectionTimer);
@@ -621,20 +602,19 @@ export default function App() {
         window.clearTimeout(startupFallbackTimer);
         startupFallbackTimer = null;
       }
+      if (startupNoEnglishTimer !== null) {
+        window.clearTimeout(startupNoEnglishTimer);
+        startupNoEnglishTimer = null;
+      }
 
-      const ordered = orderSources(accumulatedSources);
-      accumulatedSources = ordered;
-      const englishIndex = ordered.findIndex(item => sourceMatchesLanguage(item, 'en'));
-      const initialIndex = englishIndex >= 0 ? englishIndex : 0;
-      startupSelectedSourceId = ordered[initialIndex]?.id || null;
-      activeLanguageRef.current = englishIndex >= 0
-        ? 'en'
-        : (ordered[initialIndex].languageCode || 'en');
+      accumulatedSources = [...ordered, ...accumulatedSources.filter(item => !sourceMatchesLanguage(item, 'en'))];
+      activeLanguageRef.current = 'en';
       setSources(ordered);
-      setActive(initialIndex);
+      setActive(0);
       setQuality('Auto');
       setBusy(false);
       setErrorMessage('');
+      return true;
     };
 
     const publishSources = (incoming: StreamSource[]) => {
@@ -651,33 +631,17 @@ export default function App() {
       }
 
       if (startupSelectionLocked || playbackStartedRef.current || qualityModeRef.current === 'manual') {
-        // Once a source has been selected, never replace it just because a later
-        // resolver returned a source with a better advertised language or quality.
-        // Later candidates remain available for a verified, non-disruptive handoff.
-        if (addedSources.length) setSources(prev => [...prev, ...addedSources]);
+        // Only English sources are exposed to source selection. New arrivals
+        // never replace or reload the source that is currently playing.
+        const englishArrivals = addedSources.filter(item => sourceMatchesLanguage(item, 'en'));
+        if (englishArrivals.length) setSources(prev => [...prev, ...englishArrivals]);
         return;
       }
 
-      const hasEnglishMiddleGround = accumulatedSources.some(item =>
-        sourceMatchesLanguage(item, 'en') &&
-        qualityRank(item.quality) >= 1080 &&
-        qualityRank(item.quality) <= 1440
-      );
-
-      // If the preferred English 1080p-1440p source is already available, use it.
-      // Otherwise keep the discovery grace short so the player does not sit idle
-      // waiting for the full resolver search to finish.
-      if (hasEnglishMiddleGround) {
-        lockStartupSelection();
-        return;
-      }
-
-      if (startupSelectionTimer === null) {
-        startupSelectionTimer = window.setTimeout(() => {
-          startupSelectionTimer = null;
-          lockStartupSelection();
-        }, 350);
-      }
+      // Start as soon as the first eligible English source arrives. The six
+      // second deadline is a hard upper bound on discovery waiting, not a
+      // mandatory delay before loading a source.
+      if (hasEnglishSource()) lockStartupSelection();
     };
 
     const publishSubtitles = (incoming: SubtitleTrack[]) => {
@@ -721,7 +685,7 @@ export default function App() {
           );
           if (controller.signal.aborted || stopped) return;
           const normalized = normalizePayload(raw, api);
-          if (!normalized.streams.length && !accumulatedSources.length) {
+          if (!normalized.streams.length && !hasEnglishSource()) {
             setBusy(false);
             setErrorMessage(unavailableMessage());
             return;
@@ -731,7 +695,12 @@ export default function App() {
           // fallback request. Never replace a source already selected or playing.
           publishSources(normalized.streams);
           publishSubtitles(normalized.subtitles);
-          setErrorMessage('');
+          if (!hasEnglishSource() && !startupSelectionLocked) {
+            setBusy(false);
+            setErrorMessage('No English-language source is available for this title.');
+          } else {
+            setErrorMessage('');
+          }
           return;
         } catch {
           if (controller.signal.aborted || stopped) return;
@@ -777,19 +746,19 @@ export default function App() {
           publishSubtitles(normalized.subtitles);
         } else if (event.type === 'complete') {
           streamFinished = true;
-          if (!accumulatedSources.length) void loadHttpFallback();
+          if (!hasEnglishSource()) void loadHttpFallback();
         } else if (event.type === 'stream_error') {
           streamFinished = true;
-          if (!accumulatedSources.length) void loadHttpFallback();
+          if (!hasEnglishSource()) void loadHttpFallback();
         }
         // provider_error is deliberately non-fatal: the other providers continue.
       };
 
       socket.onerror = () => {
-        if (!accumulatedSources.length) void loadHttpFallback();
+        if (!hasEnglishSource()) void loadHttpFallback();
       };
       socket.onclose = () => {
-        if (!streamFinished && !accumulatedSources.length) void loadHttpFallback();
+        if (!streamFinished && !hasEnglishSource()) void loadHttpFallback();
       };
     } catch {
       void loadHttpFallback();
@@ -798,16 +767,31 @@ export default function App() {
     // If the WebSocket is connected but has not produced a playable resolver
     // result promptly, race the legacy catalogue endpoint instead of waiting
     // for the entire provider fan-out to finish.
+    startupSelectionTimer = window.setTimeout(() => {
+      startupSelectionTimer = null;
+      // At six seconds, use the best English source received so far. If none
+      // exists, keep searching rather than falling back to another language.
+      lockStartupSelection();
+    }, 6000);
+
     startupFallbackTimer = window.setTimeout(() => {
-      if (!startupSelectionLocked && !accumulatedSources.length) {
+      if (!startupSelectionLocked && !hasEnglishSource()) {
         void loadHttpFallback();
       }
     }, 3000);
+
+    startupNoEnglishTimer = window.setTimeout(() => {
+      if (!startupSelectionLocked && !hasEnglishSource()) {
+        setBusy(false);
+        setErrorMessage('No English-language source is available for this title.');
+      }
+    }, 10000);
 
     return () => {
       stopped = true;
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
+      if (startupNoEnglishTimer !== null) window.clearTimeout(startupNoEnglishTimer);
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
@@ -992,7 +976,7 @@ export default function App() {
       startupTimeout = window.setTimeout(() => {
         startupTimeout = null;
         if (!disposed && !hasStarted && !failoverStarted) tryFallbackOrFailover();
-      }, 20000);
+      }, 8000);
     };
 
     const clearNoVideoTimer = () => {
@@ -1119,7 +1103,7 @@ export default function App() {
       // Start as soon as the browser has decoded video and has future data.
       // Do not wait for a multi-second buffer target before beginning playback.
       hasStarted = true;
-      if (hls.current) hls.current.autoLevelCapping = -1;
+      if (hls.current) hls.current.autoLevelCapping = highestHlsLevel.current;
       clearStartupWatchdog();
       setDuration(v.duration || 0);
       updateResolution();
@@ -1158,6 +1142,12 @@ export default function App() {
         setHlsAudioTracks([]);
         return;
       }
+      // If a manifest exposes alternate audio tracks but none is explicitly
+      // English, reject this source rather than silently playing another language.
+      if (!tracks.some(track => isEnglishCode(track.lang))) {
+        tryFallbackOrFailover();
+        return;
+      }
       if (autoSelectOptimal && manualHlsAudioTrack.current === null) {
         const optimal = selectOptimalHlsAudioTrack(
           tracks,
@@ -1181,13 +1171,13 @@ export default function App() {
         enableWorker: true,
         capLevelToPlayerSize: false,
         startLevel: -1,
-        abrEwmaDefaultEstimate: 100_000_000,
-        abrBandWidthFactor: 0.9,
-        abrBandWidthUpFactor: 0.75,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        maxBufferSize: 120 * 1000 * 1000,
-        backBufferLength: 45,
+        abrEwmaDefaultEstimate: 5_000_000,
+        abrBandWidthFactor: 0.8,
+        abrBandWidthUpFactor: 0.7,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
+        maxBufferSize: 40 * 1000 * 1000,
+        backBufferLength: 10,
         startFragPrefetch: true,
         manifestLoadingTimeOut: 8000,
         fragLoadingTimeOut: 12000,
@@ -1217,62 +1207,24 @@ export default function App() {
       h.on(Hls.Events.MANIFEST_PARSED, () => {
         resetStartupWatchdog();
         const levels = h.levels || [];
-        if (levels.length) {
-          const candidates = levels.map((level, index) => ({
-            level,
-            index,
-            supported: isLevelSupported(level),
-            rank: levelRank(level),
-          }));
-          const supportedCandidates = candidates.filter(c => c.supported);
-          // Never force a codec the browser has reported it cannot decode.
-          // If the browser cannot positively identify a supported level, leave
-          // HLS.js in automatic mode instead of forcing the highest unsupported one.
-          if (!supportedCandidates.length) {
-            highestHlsLevel.current = -1;
-            h.startLevel = -1;
-            h.currentLevel = -1;
-            h.nextLevel = -1;
-            h.loadLevel = -1;
-          } else {
-            const middleCandidates = supportedCandidates.filter(c => c.rank >= 1080 && c.rank <= 1440);
-            const lowerCandidates = supportedCandidates.filter(c => c.rank > 0 && c.rank < 1080);
-            const startupCandidates = middleCandidates.length
-              ? middleCandidates
-              : lowerCandidates.length
-                ? lowerCandidates
-                : supportedCandidates;
-            const preferredEntry = startupCandidates.reduce((best, cur) => {
-              if (cur.rank !== best.rank) {
-                return middleCandidates.length || lowerCandidates.length
-                  ? (cur.rank > best.rank ? cur : best)
-                  : (cur.rank < best.rank ? cur : best);
-              }
-              return (cur.level.bitrate || 0) > (best.level.bitrate || 0) ? cur : best;
-            }, startupCandidates[0]);
+        const supportedCandidates = levels.map((level, index) => ({
+          level,
+          index,
+          supported: isLevelSupported(level),
+          rank: levelRank(level),
+        })).filter(candidate => candidate.supported);
 
-            const highest = preferredEntry.index;
-            highestHlsLevel.current = supportedCandidates.reduce((best, cur) => cur.rank > best.rank ? cur : best, supportedCandidates[0]).index;
-            h.startLevel = highest;
-            h.autoLevelCapping = highest;
-            h.currentLevel = -1;
-            h.nextLevel = -1;
-            h.loadLevel = highest;
-
-            const topRank = preferredEntry.rank;
-            if (topRank > 0) {
-            const advertisedRank = qualityRank(source.quality);
-            if (advertisedRank !== topRank) {
-              setSources(prev =>
-                prev.map((item, idx) => (idx === active ? { ...item, quality: topRank + 'p' } : item))
-              );
-            }
-            setPlaybackResolution(`Buffering ${formatQualityLabel(topRank)} · ${source.serverName}`);
-
-            // Keep this source selected; external quality upgrades are probed after playback starts.
-          }
-          }
-        }
+        // Let HLS.js choose a quick starting rendition from measured bandwidth.
+        // Keep every supported level available so it can climb to 4K later.
+        highestHlsLevel.current = supportedCandidates.length
+          ? supportedCandidates.reduce((best, current) =>
+              current.rank > best.rank ? current : best, supportedCandidates[0]).index
+          : -1;
+        h.startLevel = -1;
+        h.currentLevel = -1;
+        h.nextLevel = -1;
+        h.loadLevel = -1;
+        h.autoLevelCapping = highestHlsLevel.current;
         syncHlsAudioTracks(h, true);
       });
 
@@ -1375,214 +1327,6 @@ export default function App() {
     };
   }, [active, source?.url, videoKey, transitionSource, autoplay]);
 
-  // Race an alternate provider on the standby deck while the first selected
-  // source is starting. Whichever deck proves real playback first wins; the
-  // active deck is never interrupted while the candidate is being tested.
-  useEffect(() => {
-    const engine = dualDeckRef.current;
-    if (!engine || started || sources.length < 2 || upgradeProbeInFlight.current) return;
-    const initialSource = sources[active];
-    if (!initialSource) return;
-    let cancelled = false;
-    upgradeProbeInFlight.current = true;
-    const candidates = sources.map((item, index) => ({ item, index, rank: qualityRank(item.quality) }))
-      .filter(candidate => candidate.index !== active && !failed.current.has(candidate.item.id))
-      .sort((a, b) => Number(sourceMatchesLanguage(b.item, 'en')) - Number(sourceMatchesLanguage(a.item, 'en')) ||
-        Number(b.rank >= 1080 && b.rank <= 1440) - Number(a.rank >= 1080 && a.rank <= 1440) || b.rank - a.rank);
-    (async () => {
-      try {
-        for (const candidate of candidates.slice(0, 3)) {
-          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) break;
-          const probe = await engine.prepareStandby(candidate.item, 0, 'en');
-          if (cancelled || playbackStartedRef.current || video.current !== engine.activeVideo || sources[active]?.id !== initialSource.id) {
-            engine.clearStandby();
-            break;
-          }
-          if (!probe.playable) { engine.clearStandby(); continue; }
-          if (playbackStartedRef.current) { engine.clearStandby(); break; }
-          const previousVideo = video.current;
-            sourceTransitionPendingRef.current = true;
-          const promoted = await engine.commitStandby();
-          if (cancelled || started) {
-            // If playback began during the asynchronous play() handoff, retain
-            // whichever deck is now active and let the normal flow continue.
-          }
-          video.current = promoted;
-            hls.current = engine.activeHls;
-          previousVideo.pause();
-          handoffSourceUrlRef.current = candidate.item.url;
-          activeLanguageRef.current = 'en';
-          setActiveDeckId(engine.activeDeckId);
-          setActive(candidate.index);
-          setStarted(true);
-          playbackStartedRef.current = true;
-          setPlaying(true);
-          setBusy(false);
-          setDuration(promoted.duration || 0);
-          setClock(promoted.currentTime || 0);
-          lastTelemetryPosition.current = promoted.currentTime || 0;
-          promoted.onerror = () => { void transitionSource(candidate.item.id, 'error'); };
-          if (hls.current) hls.current.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) void transitionSource(candidate.item.id, 'error'); });
-          sourceTransitionPendingRef.current = false;
-          engine.clearStandby();
-          break;
-        }
-      } finally {
-        upgradeProbeInFlight.current = false;
-        if (playbackStartedRef.current) setQualityProbeTick(tick => tick + 1);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [started, active, sources]);
-
-  // Verify and prepare higher-quality sources on the persistent standby deck.
-  // The visible deck keeps playing until the standby deck proves playback at
-  // the current playhead and is promoted successfully.
-  useEffect(() => {
-    const engine = dualDeckRef.current;
-    if (!started || busy || !playing || qualityModeRef.current !== 'auto' || !source || !engine) return;
-    if (upgradeProbeInFlight.current) return;
-
-    const liveDeck = video.current;
-    if (!liveDeck) return;
-    let activeBufferAhead = 0;
-    for (let i = 0; i < liveDeck.buffered.length; i += 1) {
-      if (liveDeck.currentTime >= liveDeck.buffered.start(i) - 0.25 && liveDeck.currentTime <= liveDeck.buffered.end(i)) {
-        activeBufferAhead = liveDeck.buffered.end(i) - liveDeck.currentTime;
-        break;
-      }
-    }
-    // Do not compete with a stream that is already running low on buffer.
-    if (activeBufferAhead < 8) {
-      const retryTimer = window.setTimeout(() => setQualityProbeTick(tick => tick + 1), 5000);
-      return () => window.clearTimeout(retryTimer);
-    }
-
-    const currentRank = qualityRank(source.quality);
-    const targetLang = 'en';
-    const currentFormat = isHlsUrl(source.url, source.mimeType, source.sourceType)
-      ? 'hls'
-      : isMp4Url(source.url, source.mimeType, source.sourceType) ? 'mp4' : 'other';
-    const currentLevel = hls.current?.levels?.[
-      hls.current.currentLevel >= 0 ? hls.current.currentLevel : hls.current.loadLevel
-    ];
-    const currentVideoCodec = String(currentLevel?.videoCodec || '').toLowerCase();
-    const currentAudioCodec = String(currentLevel?.audioCodec || '').toLowerCase();
-
-    const candidates = sources
-      .map((item, index) => {
-        const format = isHlsUrl(item.url, item.mimeType, item.sourceType)
-          ? 'hls'
-          : isMp4Url(item.url, item.mimeType, item.sourceType) ? 'mp4' : 'other';
-        const declaredCodec = String(item.mimeType || '').toLowerCase();
-        const sameCodec = !!currentVideoCodec &&
-          declaredCodec.includes(currentVideoCodec) &&
-          (!currentAudioCodec || declaredCodec.includes(currentAudioCodec));
-        const rank = qualityRank(item.quality);
-        const middleGround = rank >= 1080 && rank <= 1440;
-        return { item, index, rank, format, sameFormat: format === currentFormat, sameCodec, middleGround };
-      })
-      .filter(candidate =>
-        candidate.index !== active &&
-        candidate.rank > currentRank &&
-        sourceMatchesLanguage(candidate.item, targetLang) &&
-        !failed.current.has(candidate.item.id) &&
-        !downgraded.current.has(candidate.item.id) &&
-        !upgradeAttempted.current.has(candidate.item.id)
-      )
-      .sort((a, b) =>
-        Number(b.sameCodec) - Number(a.sameCodec) ||
-        Number(b.sameFormat) - Number(a.sameFormat) ||
-        Number(b.middleGround) - Number(a.middleGround) ||
-        a.rank - b.rank
-      );
-
-    if (!candidates.length) return;
-    let cancelled = false;
-    upgradeProbeInFlight.current = true;
-
-    (async () => {
-      try {
-        const liveVideo = video.current;
-        if (!liveVideo) return;
-        const livePosition = liveVideo.currentTime || 0;
-        let selected: (typeof candidates)[number] | null = null;
-
-        for (const candidate of candidates.slice(0, 4)) {
-          if (cancelled || qualityModeRef.current !== 'auto' || !playing) break;
-          upgradeAttempted.current.add(candidate.item.id);
-
-          // This is not an off-screen disposable probe: the same standby deck
-          // that is tested is retained for the eventual handoff.
-          const result = await engine.prepareStandby(candidate.item, livePosition, targetLang);
-          if (cancelled) {
-            engine.clearStandby();
-            break;
-          }
-          if (!result.playable) {
-            engine.clearStandby();
-            continue;
-          }
-
-          selected = candidate;
-          break;
-        }
-
-        if (
-          cancelled ||
-          !selected ||
-          video.current !== liveVideo ||
-          qualityModeRef.current !== 'auto' ||
-          sources[active]?.id !== source.id ||
-          !playing
-        ) {
-          if (!selected) engine.clearStandby();
-          return;
-        }
-
-        const oldVideo = liveVideo;
-        sourceTransitionPendingRef.current = true;
-        const promotedVideo = await engine.commitStandby();
-
-        // Transfer ownership before pausing the old element so its pause event
-        // cannot be mistaken for a user pause by the active-deck event handlers.
-        video.current = promotedVideo;
-        hls.current = engine.activeHls;
-        oldVideo.onerror = null;
-        oldVideo.pause();
-        promotedVideo.onerror = () => transitionSource(selected!.item.id, 'error');
-        if (hls.current) {
-          hls.current.on(Hls.Events.ERROR, (_event, data) => {
-            if (data.fatal) transitionSource(selected!.item.id, 'error');
-          });
-        }
-        handoffSourceUrlRef.current = selected.item.url;
-        sourceSwitchPosition.current = null;
-        lastAdaptiveSwitch.current = Date.now();
-        activeLanguageRef.current = targetLang;
-        setActiveDeckId(engine.activeDeckId);
-        setActive(selected.index);
-        setBusy(false);
-        setStarted(true);
-        setPlaying(true);
-        setDuration(promotedVideo.duration || 0);
-        setClock(promotedVideo.currentTime || 0);
-        lastTelemetryPosition.current = promotedVideo.currentTime || 0;
-      } catch {
-        engine.clearStandby();
-        sourceTransitionPendingRef.current = false;
-      } finally {
-        upgradeProbeInFlight.current = false;
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [started, busy, playing, active, source, sources, qualityProbeTick]);
-
-
-
   // Continuous buffer monitoring: gradual High -> Low step-down when network cannot sustain smooth playback
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1617,10 +1361,8 @@ export default function App() {
               return;
             }
           }
-          // If the active HLS ladder is already at its lowest level (or this
-          // is a direct stream), attempt a verified cross-provider downgrade.
-          // The visible deck stays alive while the standby deck is tested.
-          void transitionSource(source.id, 'downgrade');
+          // Cross-provider downgrade decisions are intentionally delegated to
+          // the optional external intelligence service. Keep this stream alive.
         }
         return;
       }
@@ -1748,51 +1490,28 @@ export default function App() {
   };
 
   const changeLanguage = useCallback(
-    (rawCode: string) => {
-      const code = normalizeLanguageCode(rawCode);
-      if (code === 'und') return;
-      activeLanguageRef.current = code;
+    (_rawCode: string) => {
+      // English is a playback requirement, not a ranking preference.
+      activeLanguageRef.current = 'en';
       qualityModeRef.current = 'auto';
-      hasDowngraded.current = false;
-      downgraded.current.clear();
-
-      const candidates = sources
-        .map((s, i) => ({
-          s,
-          i,
-          exact: normalizeLanguageCode(s.languageCode) === code,
-          rank: qualityRank(s.quality),
-        }))
-        .filter(x => (x.exact || sourceMatchesLanguage(x.s, code)) && !failed.current.has(x.s.id))
-        .sort((a, b) => Number(b.exact) - Number(a.exact) || b.rank - a.rank);
-
-      const bestIdx = candidates[0]?.i;
-      if (bestIdx !== undefined && bestIdx !== active) {
-        sourceSwitchPosition.current = video.current?.currentTime || 0;
-        lastAdaptiveSwitch.current = Date.now();
-        setBusy(true);
-        setQuality('Auto');
-        setActive(bestIdx);
-      } else {
-        setQuality('Auto');
-        if (hls.current?.audioTracks?.length) {
-          const optimal = selectOptimalHlsAudioTrack(hls.current.audioTracks, audioCapsRef.current, code);
-          if (optimal >= 0) {
-            manualHlsAudioTrack.current = null;
-            hls.current.audioTrack = optimal;
-          }
+      setQuality('Auto');
+      if (hls.current?.audioTracks?.length) {
+        const englishTrack = selectOptimalHlsAudioTrack(hls.current.audioTracks, audioCapsRef.current, 'en');
+        if (englishTrack >= 0) {
+          manualHlsAudioTrack.current = null;
+          hls.current.audioTrack = englishTrack;
         }
       }
-
-      setSubIndex(findBestSubtitleIndex(subs, code));
+      setSubIndex(findBestSubtitleIndex(subs, 'en'));
     },
-    [sources, subs, active]
+    [subs]
   );
 
   const selectHlsAudioTrack = (index: number) => {
     unlock();
     const h = hls.current;
-    if (!h || !h.audioTracks?.[index]) return;
+    const selectedTrack = hlsAudioTracks.find(track => track.index === index);
+    if (!h || !h.audioTracks?.[index] || !selectedTrack || !isEnglishCode(selectedTrack.lang)) return;
     manualHlsAudioTrack.current = index;
     h.audioTrack = index;
     setHlsAudioTracks(normalizeHlsAudioTracks(h.audioTracks, index, audioCapsRef.current));
@@ -2241,6 +1960,7 @@ export default function App() {
       if (index < 0) return;
 
       const targetSource = sources[index];
+      if (!sourceMatchesLanguage(targetSource, 'en')) return;
       failed.current.delete(targetId);
       downgraded.current.delete(targetId);
       hasDowngraded.current = false;
@@ -2251,7 +1971,7 @@ export default function App() {
       qualityModeRef.current = 'manual';
       setQuality(value);
       setErrorMessage('');
-      activeLanguageRef.current = targetSource.languageCode || activeLanguageRef.current;
+      activeLanguageRef.current = 'en';
 
       if (index !== active) {
         manualSourceSelectionPending.current = true;
@@ -2543,8 +2263,8 @@ export default function App() {
         <div className="menu sound-menu" role="dialog" aria-label="Sound Type">
           <h3>Sound Type</h3>
           <div className="language-list">
-            {hlsAudioTracks.length > 0 ? (
-              hlsAudioTracks.map(track => (
+            {hlsAudioTracks.some(track => isEnglishCode(track.lang)) ? (
+              hlsAudioTracks.filter(track => isEnglishCode(track.lang)).map(track => (
                 <button
                   key={`${track.index}-${track.name}`}
                   type="button"
