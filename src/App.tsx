@@ -171,6 +171,10 @@ export default function App() {
   const [activeDeckId, setActiveDeckId] = useState<0 | 1>(0);
   const hls = useRef<Hls | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
+  // A MediaElementAudioSourceNode is permanently associated with its video
+  // element. Keep one DSP graph per deck and never destroy/recreate it during
+  // source handoffs.
+  const dspByVideoRef = useRef<Map<HTMLVideoElement, AdaptiveAudioDsp>>(new Map());
   const corsBlockedUrls = useRef<Set<string>>(new Set());
   const audioCapsRef = useRef<AudioCapabilities>({
     ec3: false,
@@ -313,7 +317,8 @@ export default function App() {
   // Clean up DSP AudioContext and transient source-fallback notice on unmount
   useEffect(() => {
     return () => {
-      dspRef.current?.destroy();
+      dspByVideoRef.current.forEach(dsp => dsp.destroy());
+      dspByVideoRef.current.clear();
       dspRef.current = null;
       if (sourceNoticeTimer.current !== null) {
         window.clearTimeout(sourceNoticeTimer.current);
@@ -335,18 +340,36 @@ export default function App() {
       const v = video.current;
       const currentUrl = source?.url || '';
       if (!v || !currentUrl) return;
-      if (corsBlockedUrls.current.has(currentUrl)) {
+
+      // Studio is true pass-through: leave the browser's native audio route
+      // untouched. Native MP4/HLS also stays outside WebAudio because a
+      // cross-origin media element without CORS can become permanently silent
+      // once createMediaElementSource() is attached.
+      const targetProfile = profileOverride || audioProfile;
+      if (
+        targetProfile === 'studio' ||
+        corsBlockedUrls.current.has(currentUrl) ||
+        !hls.current ||
+        hls.current.media !== v
+      ) {
         setDspStatus('native-fallback');
         return;
       }
-      if (!dspRef.current) {
-        dspRef.current = new AdaptiveAudioDsp();
+
+      let dsp = dspByVideoRef.current.get(v);
+      if (!dsp) {
+        dsp = new AdaptiveAudioDsp();
+        dspByVideoRef.current.set(v, dsp);
       }
-      const targetProfile = profileOverride || audioProfile;
-      const attached = dspRef.current.attach(v, targetProfile);
+      dspRef.current = dsp;
+      const attached = dsp.attach(v, targetProfile);
       if (attached) {
-        void dspRef.current.resume();
+        void dsp.resume();
         setDspStatus('active');
+      } else {
+        // Do not retry by creating another MediaElementAudioSourceNode for
+        // this element; the browser only permits one for its lifetime.
+        setDspStatus('native-fallback');
       }
     },
     [audioProfile, source?.url]
@@ -441,6 +464,7 @@ export default function App() {
         promotedVideo.muted = volume <= 0;
         mutedFallback.current = false;
         video.current = promotedVideo;
+        dspRef.current = dspByVideoRef.current.get(promotedVideo) || null;
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
@@ -623,16 +647,28 @@ export default function App() {
     let subtitleSelectionInitialized = false;
     let startupSelectionLocked = false;
     let startupSelectionTimer: number | null = null;
+    let startupCandidateTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
     let discoveryCheckTimer: number | null = null;
     let httpFallbackFinished = false;
     const discoveryStartedAt = Date.now();
     const maxDiscoveryMs = type === 'movie' ? 20000 : 30000;
 
+    const startupTier = (item: StreamSource) => {
+      const rank = qualityRank(item.quality);
+      if (rank >= 1080 && rank <= 1440) return 0; // preferred startup middle ground
+      if (rank >= 720 && rank < 1080) return 1;   // quicker fallback when no middle tier exists
+      if (rank === 0) return 2;                   // unknown quality, after known 720p+
+      if (rank > 1440) return 3;                   // 2K/4K/8K: upgrade after playback starts
+      return 4;
+    };
     const orderSources = (items: StreamSource[]) => items
       .filter(item => sourceMatchesLanguage(item, 'en'))
       .sort((a, b) =>
-        qualityRank(b.quality) - qualityRank(a.quality) ||
+        startupTier(a) - startupTier(b) ||
+        (startupTier(a) === 0 || startupTier(a) === 1 || startupTier(a) === 4
+          ? qualityRank(b.quality) - qualityRank(a.quality)
+          : qualityRank(a.quality) - qualityRank(b.quality)) ||
         Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
       );
 
@@ -647,6 +683,10 @@ export default function App() {
       if (startupSelectionTimer !== null) {
         window.clearTimeout(startupSelectionTimer);
         startupSelectionTimer = null;
+      }
+      if (startupCandidateTimer !== null) {
+        window.clearTimeout(startupCandidateTimer);
+        startupCandidateTimer = null;
       }
       if (startupFallbackTimer !== null) {
         window.clearTimeout(startupFallbackTimer);
@@ -691,7 +731,14 @@ export default function App() {
       // Start as soon as the first eligible English source arrives. The six
       // second deadline is a hard upper bound on discovery waiting, not a
       // mandatory delay before loading a source.
-      if (hasEnglishSource()) lockStartupSelection();
+      if (hasEnglishSource() && startupCandidateTimer === null) {
+        // Briefly coalesce near-simultaneous resolver events so a 1080p–1440p
+        // source can beat a much heavier 4K result without waiting for discovery.
+        startupCandidateTimer = window.setTimeout(() => {
+          startupCandidateTimer = null;
+          lockStartupSelection();
+        }, 650);
+      }
     };
 
     const publishSubtitles = (incoming: SubtitleTrack[]) => {
@@ -866,6 +913,7 @@ export default function App() {
     return () => {
       stopped = true;
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
+      if (startupCandidateTimer !== null) window.clearTimeout(startupCandidateTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
       if (discoveryCheckTimer !== null) window.clearTimeout(discoveryCheckTimer);
       failoverRetryTimers.current.forEach(timer => window.clearTimeout(timer));
@@ -999,10 +1047,8 @@ export default function App() {
       } else {
         setHlsAudioTracks([]);
       }
-      dspRef.current?.destroy();
-      dspRef.current = null;
-      setDspStatus(corsBlockedUrls.current.has(source.url) ? 'native-fallback' : 'pending');
-      window.setTimeout(() => ensureDspEngaged(), 0);
+      dspRef.current = dspByVideoRef.current.get(v) || null;
+      setDspStatus(dspRef.current?.isAttachedTo(v) ? 'active' : 'native-fallback');
       sourceTransitionPendingRef.current = false;
       backgroundQualitySwitchRef.current = false;
       return;
@@ -1030,7 +1076,8 @@ export default function App() {
     setErrorMessage('');
 
     const corsBlocked = corsBlockedUrls.current.has(source.url);
-    setDspStatus(corsBlocked ? 'native-fallback' : dspRef.current?.isAttachedTo(v) ? 'active' : 'pending');
+    dspRef.current = dspByVideoRef.current.get(v) || null;
+    setDspStatus(corsBlocked || !dspRef.current?.isAttachedTo(v) ? 'native-fallback' : 'active');
 
     let hasStarted = false;
     let restoredPosition = false;
@@ -1039,6 +1086,8 @@ export default function App() {
     let failoverStarted = false;
     let noVideoTimer: number | null = null;
     let startupTimeout: number | null = null;
+    let playRequested = false;
+    let startupDeadline = Date.now() + 12000;
 
     const clearStartupWatchdog = () => {
       if (startupTimeout !== null) {
@@ -1047,15 +1096,16 @@ export default function App() {
       }
     };
 
-    // A slow but progressing source must not be abandoned. Only recover when
-    // startup has made no observable progress for 20 seconds.
+    // Use one bounded startup deadline. Repeated progress/metadata events
+    // must not keep a source spinning forever when it never begins playback.
     const resetStartupWatchdog = () => {
       if (disposed || hasStarted || failoverStarted) return;
       clearStartupWatchdog();
+      const remaining = Math.max(0, startupDeadline - Date.now());
       startupTimeout = window.setTimeout(() => {
         startupTimeout = null;
         if (!disposed && !hasStarted && !failoverStarted) tryFallbackOrFailover();
-      }, 8000);
+      }, remaining);
     };
 
     const clearNoVideoTimer = () => {
@@ -1075,9 +1125,9 @@ export default function App() {
       if (v.getAttribute('crossorigin') === 'anonymous' && !corsBlockedUrls.current.has(source.url)) {
         corsBlockedUrls.current.add(source.url);
         sourceSwitchPosition.current = v.currentTime || 0;
+        playRequested = false;
+        startupDeadline = Date.now() + 10000;
         setDspStatus('native-fallback');
-        dspRef.current?.destroy();
-        dspRef.current = null;
         failoverStarted = false;
         v.removeAttribute('crossorigin');
         resetStartupWatchdog();
@@ -1145,7 +1195,7 @@ export default function App() {
     };
 
     const ready = () => {
-      if (disposed || hasStarted) return;
+      if (disposed || hasStarted || playRequested) return;
       if (v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
       if (v.videoWidth === 0 || v.videoHeight === 0) {
         scheduleVideoTrackCheck();
@@ -1175,9 +1225,8 @@ export default function App() {
 
       // Start as soon as the browser has decoded video and has future data.
       // Do not wait for a multi-second buffer target before beginning playback.
-      hasStarted = true;
+      playRequested = true;
       if (hls.current) hls.current.autoLevelCapping = highestHlsLevel.current;
-      clearStartupWatchdog();
       setDuration(v.duration || 0);
       updateResolution();
       void autoplayRef.current();
@@ -1185,6 +1234,17 @@ export default function App() {
 
     resetStartupWatchdog();
 
+    const confirmStarted = () => {
+      if (disposed || video.current !== v || hasStarted) return;
+      hasStarted = true;
+      clearStartupWatchdog();
+      setBusy(false);
+      setStarted(true);
+      playbackStartedRef.current = true;
+      sourceTransitionPendingRef.current = false;
+    };
+
+    v.addEventListener('playing', confirmStarted);
     v.addEventListener('loadedmetadata', () => {
       resetStartupWatchdog();
       updateResolution();
@@ -1388,6 +1448,7 @@ export default function App() {
         effectHls.destroy();
         hls.current = null;
       }
+      v.removeEventListener('playing', confirmStarted);
       v.removeEventListener('seeked', ready);
       v.removeEventListener('canplay', ready);
       v.removeEventListener('canplaythrough', ready);
@@ -2071,6 +2132,12 @@ export default function App() {
     onTimeUpdate: event => {
       if (event.currentTarget !== video.current) return;
       const v = event.currentTarget;
+      if (!v.paused && v.currentTime > 0) {
+        setBusy(false);
+        setStarted(true);
+        playbackStartedRef.current = true;
+        setPlaying(true);
+      }
       setClock(v.currentTime || 0);
       if (playing && telemetryRef.current && v.currentTime - lastTelemetryPosition.current >= 60) {
         lastTelemetryPosition.current = v.currentTime;
