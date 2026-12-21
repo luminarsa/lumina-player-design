@@ -348,13 +348,18 @@ export class DualDeckPlaybackEngine {
 
       const verifyStable = () => {
         if (settled || stableTimer !== null || video.paused || video.seeking) return;
+        const positionAtCheck = video.currentTime;
         stableTimer = window.setTimeout(() => {
           stableTimer = null;
           if (settled) return;
           const enoughBuffer = bufferAhead() >= this.minimumBuffer;
           const hasVideo = video.videoWidth > 0 && video.videoHeight > 0;
+          const advanced = video.currentTime > positionAtCheck + 0.15;
+          // Some valid direct MP4/native streams expose little or no buffered
+          // range even while decoding. Accept sustained decoded playback as
+          // verification instead of rejecting it solely on buffer reporting.
           if (deck.languageError) finish(false, deck.languageError);
-          else if (!video.paused && !video.seeking && hasVideo && enoughBuffer) finish(true);
+          else if (!video.paused && !video.seeking && hasVideo && (enoughBuffer || advanced)) finish(true);
           else if (!video.paused && hasVideo) verifyStable();
         }, this.stableMs);
       };
