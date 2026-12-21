@@ -148,6 +148,7 @@ export class DualDeckPlaybackEngine {
 
   private attachSource(deck: DeckState, source: StreamSource, standby = true, preferredAudioLanguage = 'en'): void {
     const video = deck.video;
+    const generation = deck.generation;
     deck.source = source;
     deck.prepared = false;
     deck.probe = null;
