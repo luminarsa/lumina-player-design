@@ -630,7 +630,7 @@ export default function App() {
     let discoveryCheckTimer: number | null = null;
     let httpFallbackFinished = false;
     const discoveryStartedAt = Date.now();
-    const maxDiscoveryMs = 30000;
+    const maxDiscoveryMs = type === 'movie' ? 20000 : 30000;
 
     const orderSources = (items: StreamSource[]) => items
       .filter(item => sourceMatchesLanguage(item, 'en'))
@@ -775,7 +775,7 @@ export default function App() {
         } catch {
           if (controller.signal.aborted || stopped) return;
           attempt += 1;
-          if (attempt >= 5) {
+          if (attempt >= (type === 'movie' ? 2 : 5)) {
             httpFallbackFinished = true;
             finishDiscoveryIfExhausted();
             scheduleDiscoveryCheck(4000);
