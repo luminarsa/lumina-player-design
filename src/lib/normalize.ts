@@ -148,6 +148,9 @@ function resolveVariantLanguage(variant: any, serverName: string, resolver?: any
   if (primaryCode === 'und') {
     primaryCode = detectLanguageFromHint(variant?.metadata?.audio_label || resolver?.metadata?.label);
   }
+  if (primaryCode === 'und') {
+    primaryCode = detectLanguageFromHint(variant?.label || variant?.title || variant?.name);
+  }
 
   // Missing language metadata is unknown, not English. The player must not
   // guess a language because the source has no explicit language declaration.
@@ -155,7 +158,10 @@ function resolveVariantLanguage(variant: any, serverName: string, resolver?: any
     ...(Array.isArray(variant?.audio_tracks) ? variant.audio_tracks : []),
     ...(Array.isArray(variant?.audio?.tracks) ? variant.audio.tracks : []),
     ...(Array.isArray(variant?.tracks?.audio) ? variant.tracks.audio : []),
-    ...(Array.isArray(resolver?.audio_tracks) ? resolver.audio_tracks : [])
+    ...(Array.isArray(variant?.metadata?.audio_tracks) ? variant.metadata.audio_tracks : []),
+    ...(Array.isArray(variant?.metadata?.audio?.tracks) ? variant.metadata.audio.tracks : []),
+    ...(Array.isArray(resolver?.audio_tracks) ? resolver.audio_tracks : []),
+    ...(Array.isArray(resolver?.metadata?.audio_tracks) ? resolver.metadata.audio_tracks : [])
   ];
   const trackLanguages = audioTracks
     .map((track: any) => normalizeLanguageCode(track?.language_code || track?.language || track?.lang))
