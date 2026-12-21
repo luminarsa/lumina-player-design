@@ -95,50 +95,6 @@ function estimatedNetworkQualityCap(): number {
   return 360;
 }
 
-function sourceHasNoAudioTrack(
-  video: HTMLVideoElement,
-  player: Awaited<ReturnType<typeof loadWithShaka>> | null,
-): boolean | null {
-  // Shaka exposes manifest variant metadata, including whether each variant
-  // contains an audio adaptation. Prefer this for HLS/DASH.
-  if (player) {
-    const variants = player.getVariantTracks();
-    if (variants.length) {
-      const audioVariants = variants.filter(track =>
-        (track.audioId !== null && track.audioId !== undefined) || Boolean(track.audioCodec)
-      );
-      if (!audioVariants.length) return true;
-      const active = variants.find(track => track.active);
-      if (active && active.audioId === null && !active.audioCodec) return true;
-      return false;
-    }
-  }
-
-  // The native AudioTrackList is not implemented by every browser. Only make
-  // a negative decision when the browser actually exposes the API.
-  const nativeTracks = (video as HTMLVideoElement & {
-    audioTracks?: { length: number };
-  }).audioTracks;
-  if (nativeTracks && typeof nativeTracks.length === 'number') {
-    return nativeTracks.length === 0;
-  }
-
-  // Chromium-based browsers often omit AudioTrackList but implement
-  // captureStream(). Its audio track list lets us inspect progressive MP4,
-  // M4V and WebM sources without routing playback through Web Audio.
-  if (typeof video.captureStream === 'function') {
-    try {
-      const captured = video.captureStream();
-      const hasAudio = captured.getAudioTracks().length > 0;
-      captured.getTracks().forEach(track => track.stop());
-      return !hasAudio;
-    } catch {
-      // Cross-browser capture restrictions leave the result unknown.
-    }
-  }
-  return null;
-}
-
 function enableNativeAudioTrack(video: HTMLVideoElement): void {
   const tracks = (video as HTMLVideoElement & {
     audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean } };
@@ -606,18 +562,12 @@ export default function App() {
     let attemptId = 0;
     let activeVideoErrorHandler: (() => void) | null = null;
     let adaptiveWaitTimer: number | null = null;
-    let audioProbeTimer: number | null = null;
-    const noAudioSourceIds = new Set<string>();
     let lastAdaptiveSwitchAt = 0;
 
     const clearActivePlayback = async () => {
       if (activeVideoErrorHandler) {
         video.removeEventListener('error', activeVideoErrorHandler);
         activeVideoErrorHandler = null;
-      }
-      if (audioProbeTimer !== null) {
-        window.clearTimeout(audioProbeTimer);
-        audioProbeTimer = null;
       }
       const player = shakaRef.current;
       shakaRef.current = null;
@@ -632,13 +582,10 @@ export default function App() {
 
     const tryNextSource = async (reason: string, failedAttempt: number) => {
       if (closed || manualSwitchRef.current || failedAttempt !== attemptId) return;
-      let nextIndex = activeCandidateIndex + 1;
-      while (nextIndex < candidateQueue.length && noAudioSourceIds.has(candidateQueue[nextIndex].id)) nextIndex++;
+      const nextIndex = activeCandidateIndex + 1;
       if (nextIndex >= candidateQueue.length) {
         setBusy(false);
-        setError(noAudioSourceIds.size
-          ? 'No alternative source with an audio track is available.'
-          : 'Movie is not yet available on Lumina');
+        setError('Movie is not yet available on Lumina');
         return;
       }
       activeCandidateIndex = nextIndex;
@@ -753,18 +700,9 @@ export default function App() {
             if (!closed) {
               setAutoplayBlocked(false);
               if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-              if (audioProbeTimer !== null) window.clearTimeout(audioProbeTimer);
-              // Give the browser time to attach and initialize audio before
-              // classifying a source. Unknown track metadata is not a failure.
-              audioProbeTimer = window.setTimeout(() => {
-                audioProbeTimer = null;
-                if (closed || thisAttempt !== attemptId || video.paused || video.ended) return;
-                if (sourceHasNoAudioTrack(video, shakaRef.current) === true) {
-                  noAudioSourceIds.add(source.id);
-                  showSourceNotice('Current source has no audio, finding alternative');
-                  handleFailure('The current source contains no audio track.');
-                }
-              }, 4500);
+              // A missing audio signal is not enough to reject a source:
+              // browser decoders and AudioContext can initialize after video.
+              // The DSP keeps native audio routed until its context is running.
             }
           } catch (reason) {
             if (!closed) {
