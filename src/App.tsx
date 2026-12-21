@@ -83,6 +83,7 @@ export default function App() {
   const [subtitles] = useState<SubtitleTrack[]>([]);
   const [activeDockMenu, setActiveDockMenu] = useState<null | 'sound' | 'audioMode'>(null);
   const [overlayMounted, setOverlayMounted] = useState(false);
+  const [tmdbTitle, setTmdbTitle] = useState('');
   const [meta, setMeta] = useState<{ overview: string; poster: string; backdrop: string; year: string; genre: string; rating: string; cast: string[]; episodeTitle: string; episodeOverview: string; numberOfSeasons?: number; numberOfEpisodes?: number }>({
     overview: '', poster: '', backdrop: '', year: '', genre: '', rating: '', cast: [], episodeTitle: '', episodeOverview: '',
   });
@@ -115,6 +116,7 @@ export default function App() {
         const episodeData = mediaType === 'tv'
           ? await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}/episode/${episode}`, { headers, signal: controller.signal }).then(r => r.ok ? r.json() : null).catch(() => null)
           : null;
+        setTmdbTitle(data.title || data.name || '');
         setMeta({
           overview: data.overview || '',
           poster: data.poster_path ? 'https://image.tmdb.org/t/p/w780' + data.poster_path : '',
@@ -526,6 +528,38 @@ export default function App() {
   }, [tmdbId, mediaType, season, episode, api]);
 
   useEffect(() => {
+    const onRemoteKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+      if (['Escape', 'Backspace', 'BrowserBack'].includes(event.key)) {
+        if (activeDockMenu) { event.preventDefault(); setActiveDockMenu(null); return; }
+        if (overlayMounted) { event.preventDefault(); setOverlayMounted(false); setControlsVisible(true); return; }
+        return;
+      }
+      if (typing || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const root = document.querySelector('.player-shell');
+      if (!root) return;
+      const candidates = Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"], input[type="range"]'))
+        .filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+      if (!candidates.length) return;
+      const current = document.activeElement as HTMLElement | null;
+      const origin = current && candidates.includes(current) ? current : candidates[0];
+      const a = origin.getBoundingClientRect();
+      const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+      const direction = event.key;
+      const ranked = candidates.filter(el => el !== origin).map(el => {
+        const r = el.getBoundingClientRect(), dx = r.left + r.width / 2 - ax, dy = r.top + r.height / 2 - ay;
+        const primary = direction === 'ArrowRight' ? dx : direction === 'ArrowLeft' ? -dx : direction === 'ArrowDown' ? dy : -dy;
+        const cross = direction === 'ArrowRight' || direction === 'ArrowLeft' ? Math.abs(dy) : Math.abs(dx);
+        return { el, primary, score: primary > 0 ? primary + cross * 1.8 : Infinity };
+      }).filter(item => Number.isFinite(item.score)).sort((x, y) => x.score - y.score);
+      if (ranked.length) { event.preventDefault(); ranked[0].el.focus(); }
+    };
+    window.addEventListener('keydown', onRemoteKey, true);
+    return () => window.removeEventListener('keydown', onRemoteKey, true);
+  }, [activeDockMenu, overlayMounted]);
+
+  useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.volume = volume;
@@ -579,14 +613,14 @@ export default function App() {
           {meta.poster && <img className="poster" src={meta.poster} alt="" />}
           <div className="preplay-copy">
             <span className="eyebrow">{mediaType === 'tv' ? `SEASON ${season} · EPISODE ${episode}` : 'NOW PLAYING'}</span>
-            <h1>{title}{mediaType === 'tv' && meta.episodeTitle && <small>{meta.episodeTitle}</small>}</h1>
+            <h1>{tmdbTitle || title}{mediaType === 'tv' && meta.episodeTitle && <small>{meta.episodeTitle}</small>}</h1>
             <p>{mediaType === 'tv' ? meta.episodeOverview || meta.overview : meta.overview || 'Your entertainment is getting ready.'}</p>
           </div>
         </div>
       )}
       {overlayMounted && !playing && !busy && !error && (
         <div className="paused-overlay">
-          <PausedExperience type={mediaType} title={title} platform={brand} year={meta.year} genre={meta.genre} rating={meta.rating}
+          <PausedExperience type={mediaType} title={tmdbTitle || title} platform={brand} year={meta.year} genre={meta.genre} rating={meta.rating}
             seasons={meta.numberOfSeasons} totalEpisodes={meta.numberOfEpisodes} overview={meta.overview} cast={meta.cast}
             poster={meta.poster} tmdbId={tmdbId} season={season} episode={episode} tmdbToken={tmdbToken}
             sources={sources} subtitles={subtitles} activeSource={activeSourceIndex} activeSubtitle={-1}
@@ -599,12 +633,12 @@ export default function App() {
         </div>
       )}
       {!busy && !error && controlsVisible && (
-        <header className="topbar"><div className="brand"><span className={brand === 'Disney' ? 'brand-mark disney-mark' : 'brand-mark'}>{brandMark}</span>{brand}</div><div className="media-title">{title}</div></header>
+        <header className="topbar"><div className="brand"><span className={brand === 'Disney' ? 'brand-mark disney-mark' : 'brand-mark'}>{brandMark}</span>{brand}</div><div className="media-title">{tmdbTitle || title}</div></header>
       )}
       {busy && <div className="loading-experience" style={meta.backdrop ? { backgroundImage: 'linear-gradient(90deg,rgba(0,0,0,.94),rgba(0,0,0,.72)),url("' + meta.backdrop + '")' } : undefined}>
         {meta.poster && <img className="loading-poster" src={meta.poster} alt="" />}
         <div className="loading-copy"><span className="eyebrow">{mediaType === 'tv' ? 'NOW PLAYING · SEASON ' + season + ' EPISODE ' + episode : 'NOW PLAYING'}</span>
-          <h1>{title}{mediaType === 'tv' && meta.episodeTitle ? <small>{meta.episodeTitle}</small> : null}</h1>
+          <h1>{tmdbTitle || title}{mediaType === 'tv' && meta.episodeTitle ? <small>{meta.episodeTitle}</small> : null}</h1>
           <p>{mediaType === 'tv' ? meta.episodeOverview || meta.overview : meta.overview}</p>
           <div className="loading-meta">{[meta.year, meta.genre, meta.rating ? '★ ' + meta.rating : ''].filter(Boolean).join(' · ')}</div>
           <div className="loading-status"><LoaderCircle className="spin" size={24} /><span>Preparing your experience</span></div>
