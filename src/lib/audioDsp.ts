@@ -107,13 +107,17 @@ export class AdaptiveAudioDsp {
   private profileGains: Record<AudioProfileId, GainNode> | null = null;
   private currentProfile: AudioProfileId = 'spatial20';
   private nativeFallback = false;
+  private directRouteActive = false;
   private destroyed = false;
 
   public attach(video: HTMLVideoElement, profile: AudioProfileId): boolean {
     if (this.destroyed) return false;
     this.currentProfile = profile;
     if (this.video === video && this.ctx && this.source) {
-      if (this.nativeFallback) return false;
+      if (this.nativeFallback) {
+        void this.resume();
+        return false;
+      }
       this.setProfile(profile);
       return true;
     }
@@ -158,7 +162,7 @@ export class AdaptiveAudioDsp {
       dialogueGain.connect(limiter);
       limiter.connect(ctx.destination);
       source.connect(inputGain);
-      source.disconnect(ctx.destination);
+      this.directRouteActive = true;
       this.inputGain = inputGain;
       this.limiter = limiter;
       this.profileGains = {
@@ -168,10 +172,14 @@ export class AdaptiveAudioDsp {
         cinema: cinemaGain,
         dialogue: dialogueGain,
       };
-      this.nativeFallback = false;
+      // Keep the native media-element route alive until the AudioContext is
+      // actually running. Autoplay policies can suspend it during startup;
+      // disconnecting native audio before resume succeeds causes silent video.
+      this.nativeFallback = true;
       this.applyProfileInstant(profile);
       this.syncDestinationChannels();
-      return true;
+      if (ctx.state === 'running') this.activateDspRoute();
+      return !this.nativeFallback;
     } catch {
       // Never leave a captured media element with a disconnected audio route.
       if (ctx && source) {
@@ -185,7 +193,10 @@ export class AdaptiveAudioDsp {
         this.video = video;
         this.source = source;
         this.nativeFallback = true;
-        void ctx.resume().catch(() => {});
+        this.directRouteActive = true;
+        void ctx.resume().then(() => {
+          if (ctx?.state === 'running') this.activateDspRoute();
+        }).catch(() => {});
       } else if (ctx && ctx.state !== 'closed') {
         void ctx.close();
       }
@@ -444,15 +455,32 @@ export class AdaptiveAudioDsp {
     this.syncDestinationChannels();
   }
 
+  private activateDspRoute(): void {
+    if (!this.ctx || !this.source || this.ctx.state !== 'running') return;
+    if (this.directRouteActive) {
+      try {
+        // Only remove the safety route after the enhanced graph can render.
+        this.source.disconnect(this.ctx.destination);
+        this.directRouteActive = false;
+      } catch {
+        // If routing cannot be switched safely, retain native audio.
+        this.nativeFallback = true;
+        return;
+      }
+    }
+    this.nativeFallback = false;
+  }
+
   public async resume(): Promise<void> {
     if (!this.ctx) return;
     if (this.ctx.state === 'suspended') {
       try {
         await this.ctx.resume();
       } catch {
-        // Ignore resume failure if called outside user gesture
+        // Keep the native route connected if autoplay policy blocks resume.
       }
     }
+    if (this.ctx.state === 'running') this.activateDspRoute();
   }
 
   public isAttachedTo(video: HTMLVideoElement | null): boolean {
@@ -474,6 +502,7 @@ export class AdaptiveAudioDsp {
     this.ctx = null;
     this.video = null;
     this.source = null;
+    this.directRouteActive = false;
     this.inputGain = null;
     this.limiter = null;
     this.profileGains = null;
