@@ -351,7 +351,7 @@ export default function App() {
       });
     };
 
-    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void) => {
+    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void): Promise<boolean> => {
       const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
         ? { ...candidate, url: candidate.proxyUrl } : candidate;
       video.preload = 'auto';
@@ -374,7 +374,7 @@ export default function App() {
         if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
           // Do not silently continue muted. Wait for an explicit Play gesture.
           setAutoplayBlocked(true);
-          return;
+          return false;
         }
         throw reason;
       }
@@ -386,6 +386,7 @@ export default function App() {
             .requestVideoFrameCallback(() => { window.clearTimeout(timer); resolve(); });
         });
       }
+      return true;
     };
 
     let restoring = false;
@@ -395,13 +396,13 @@ export default function App() {
       manualSwitchRef.current = true;
       try {
         await destroyCurrent();
-        await loadCandidate(previous, position);
+        const restoredWithGesture = await loadCandidate(previous, position);
         activeSourceRef.current = previous;
         setSelected(previous);
         setQuality(previous.quality || 'Unknown');
         setBusy(false);
         setError('');
-        setAutoplayBlocked(false);
+        setAutoplayBlocked(!restoredWithGesture);
         showSourceNotice('That source could not be played. Continuing with your previous source.');
       } catch {
         setBusy(false);
@@ -415,7 +416,7 @@ export default function App() {
     try {
       await destroyCurrent();
       let fatalDuringLoad = '';
-      await loadCandidate(source, resumeAt, reason => {
+      const startedWithGesture = await loadCandidate(source, resumeAt, reason => {
         if (manualSwitchRef.current) fatalDuringLoad = reason;
         else void restorePrevious(reason);
       });
@@ -425,7 +426,7 @@ export default function App() {
       setQuality(source.quality || 'Unknown');
       setBusy(false);
       setError('');
-      setAutoplayBlocked(false);
+      setAutoplayBlocked(!startedWithGesture);
       const onSelectedSourceFailure = () => {
         if (manualSwitchRef.current) return;
         void restorePrevious('Selected source failed during playback', video.currentTime || resumeAt);
