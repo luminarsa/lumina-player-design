@@ -90,12 +90,55 @@ export default function App() {
     let collectionTimer = 0;
     let sourceList: StreamSource[] = [];
     let socket: WebSocket | null = null;
+    let candidateQueue: StreamSource[] = [];
+    let activeCandidateIndex = -1;
+    let attemptId = 0;
+    let activeVideoErrorHandler: (() => void) | null = null;
+
+    const clearActivePlayback = async () => {
+      if (activeVideoErrorHandler) {
+        video.removeEventListener('error', activeVideoErrorHandler);
+        activeVideoErrorHandler = null;
+      }
+      const player = shakaRef.current;
+      shakaRef.current = null;
+      if (player) {
+        try { await player.destroy(); } catch { /* continue to next source */ }
+      }
+      video.pause();
+      video.removeAttribute('src');
+      video.replaceChildren();
+      video.load();
+    };
+
+    const tryNextSource = async (reason: string, failedAttempt: number) => {
+      if (closed || failedAttempt !== attemptId) return;
+      const nextIndex = activeCandidateIndex + 1;
+      if (nextIndex >= candidateQueue.length) {
+        setBusy(false);
+        setError(`All ${candidateQueue.length} available source(s) failed. Last error: ${reason}`);
+        return;
+      }
+      activeCandidateIndex = nextIndex;
+      const next = candidateQueue[nextIndex];
+      setBusy(true);
+      setError('');
+      setAutoplayBlocked(false);
+      setSelected(next);
+      setQuality(next.quality || 'Unknown');
+      await clearActivePlayback();
+      if (closed || failedAttempt !== attemptId) return;
+      setError(`Previous source failed. Trying the next best source (${nextIndex + 1} of ${candidateQueue.length})…`);
+      void start(next);
+    };
 
     const chooseBest = () => {
       if (closed || selectedOnce) return;
-      const candidates = sourceList
+      const candidates = [...new Map(sourceList
         .filter(isSupportedTestFormat)
-        .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality));
+        .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality))
+        .map(source => [`${source.url}| ${source.proxyUrl || ''}`, source])).values()];
+      candidateQueue = candidates;
       if (!candidates.length) {
         selectedOnce = true;
         setBusy(false);
@@ -105,6 +148,7 @@ export default function App() {
         return;
       }
       selectedOnce = true;
+      activeCandidateIndex = 0;
       const best = candidates[0];
       setSelected(best);
       setQuality(best.quality || 'Unknown');
@@ -112,6 +156,13 @@ export default function App() {
     };
 
     const start = async (source: StreamSource) => {
+      const thisAttempt = ++attemptId;
+      let failureHandled = false;
+      const handleFailure = (reason: string) => {
+        if (failureHandled || closed || thisAttempt !== attemptId) return;
+        failureHandled = true;
+        void tryNextSource(reason, thisAttempt);
+      };
       try {
         video.pause();
         video.removeAttribute('src');
@@ -124,14 +175,12 @@ export default function App() {
         const playbackSource = useProxy ? { ...source, url: source.proxyUrl! } : source;
 
         if (isHls(source) || isDash(source)) {
-          const player = await loadWithShaka(video, playbackSource, message => {
-            if (!closed) {
-              setBusy(false);
-              const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
-                ? ' The MSA supplied request-header requirements but no proxy URL; browser restrictions may block this source.'
-                : '';
-              setError('Stream playback error: ' + message + headerHint);
-            }
+          const player = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
+            if (!fatal) return;
+            const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
+              ? ' The MSA supplied request-header requirements but no proxy URL; browser restrictions may block this source.'
+              : '';
+            handleFailure('Stream playback error: ' + message + headerHint);
           });
           if (closed) {
             await player.destroy();
@@ -145,6 +194,15 @@ export default function App() {
           video.src = playbackSource.url;
           video.load();
         }
+
+        activeVideoErrorHandler = () => {
+          const mediaError = video.error;
+          const detail = mediaError
+            ? `MediaError ${mediaError.code}: ${mediaError.message || 'The browser rejected this media source'}`
+            : 'The browser rejected this media source';
+          handleFailure(detail);
+        };
+        video.addEventListener('error', activeVideoErrorHandler);
 
         const playWhenReady = async () => {
           if (closed) return;
@@ -162,7 +220,7 @@ export default function App() {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
                   : '';
-                setError('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
+                handleFailure('Playback could not start: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
               }
             }
           }
@@ -174,11 +232,10 @@ export default function App() {
         }
       } catch (reason) {
         if (closed) return;
-        setBusy(false);
         const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
           ? ' The source declares request headers, but no proxy URL was supplied; browser restrictions may prevent playback.'
           : '';
-        setError('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
+        handleFailure('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
       }
     };
 
@@ -233,6 +290,7 @@ export default function App() {
       closed = true;
       window.clearTimeout(collectionTimer);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+      if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
       const player = shakaRef.current;
       shakaRef.current = null;
       if (player) void player.destroy();
