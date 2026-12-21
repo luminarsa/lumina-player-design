@@ -666,7 +666,7 @@ export default function App() {
       .filter(item => sourceMatchesLanguage(item, 'en'))
       .sort((a, b) =>
         startupTier(a) - startupTier(b) ||
-        (startupTier(a) === 0 || startupTier(a) === 1
+        (startupTier(a) === 0 || startupTier(a) === 1 || startupTier(a) === 4
           ? qualityRank(b.quality) - qualityRank(a.quality)
           : qualityRank(a.quality) - qualityRank(b.quality)) ||
         Number(b.urlKind === 'direct') - Number(a.urlKind === 'direct')
