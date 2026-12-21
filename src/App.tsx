@@ -209,17 +209,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    let active = true;
-    void detectAudioCapabilities().then(caps => {
-      if (!active) return;
-      audioCapsRef.current = caps;
-      const player = shakaRef.current as any;
-      if (player) syncShakaAudioTracks(player, true);
-    });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
     saveAudioProfile(audioProfile);
     if (dspRef.current && videoRef.current) dspRef.current.setProfile(audioProfile);
   }, [audioProfile]);
@@ -240,6 +229,17 @@ export default function App() {
       }
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    void detectAudioCapabilities().then(caps => {
+      if (!active) return;
+      audioCapsRef.current = caps;
+      const player = shakaRef.current as any;
+      if (player) syncShakaAudioTracks(player, true);
+    });
+    return () => { active = false; };
+  }, []);
 
   const ensureDspEngaged = (profile: AudioProfileId) => {
     const video = videoRef.current;
