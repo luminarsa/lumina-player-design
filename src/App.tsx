@@ -174,6 +174,15 @@ export default function App() {
         const useProxy = Boolean(source.proxyUrl && requiresProxyForHeaders(source));
         const playbackSource = useProxy ? { ...source, url: source.proxyUrl! } : source;
 
+        activeVideoErrorHandler = () => {
+          const mediaError = video.error;
+          const detail = mediaError
+            ? `MediaError ${mediaError.code}: ${mediaError.message || 'The browser rejected this media source'}`
+            : 'The browser rejected this media source';
+          handleFailure(detail);
+        };
+        video.addEventListener('error', activeVideoErrorHandler);
+
         if (isHls(source) || isDash(source)) {
           const player = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
             if (!fatal) return;
@@ -194,15 +203,6 @@ export default function App() {
           video.src = playbackSource.url;
           video.load();
         }
-
-        activeVideoErrorHandler = () => {
-          const mediaError = video.error;
-          const detail = mediaError
-            ? `MediaError ${mediaError.code}: ${mediaError.message || 'The browser rejected this media source'}`
-            : 'The browser rejected this media source';
-          handleFailure(detail);
-        };
-        video.addEventListener('error', activeVideoErrorHandler);
 
         const playWhenReady = async () => {
           if (closed) return;
