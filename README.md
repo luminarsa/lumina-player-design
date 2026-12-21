@@ -115,48 +115,6 @@ Create a Static Site from `luminarsa/lumina-player-design`, branch `main`; build
 The embedding host should use a full-size iframe with `allow="autoplay; fullscreen; picture-in-picture"` and listen for `LUMINA_PLAYER_EXIT` to close its player view.
 
 
-## Shaka playback experiment
-
-This branch runs Shaka Player for HLS and MPEG-DASH sources while keeping Lumina's existing React UI, controls, MSA discovery flow, telemetry and direct-to-provider playback. Progressive MP4 continues to use the browser's native media pipeline. The stable Shaka package is used here; experimental MKV playback is not enabled in this build.
-
-Shaka requests manifests and media segments directly from the provider URLs in the browser. There is no MSA media proxy. Provider CORS policy, expired URLs, unsupported codecs and browser-forbidden request headers can still prevent playback.
-
-### Deploy a separate Render preview
-
-Create a **new Static Site** in Render; do not change the production service.
-
-- Repository: `luminarsa/lumina-player-design`
-- Branch: `feat/shaka-player-experiment`
-- Build command: `npm install && npm run build`
-- Publish directory: `dist`
-- Add the same existing Lumina environment variables used by the current player:
-  - `VITE_SOURCE_API_URL`
-  - `VITE_TMDB_API_READ_ACCESS_TOKEN`
-  - `VITE_PARENT_SITE_URL`
-  - `VITE_LUMINA_API_URL` (if configured on the current service)
-- Add `VITE_PLAYBACK_ENGINE=shaka`.
-
-The branch defaults to Shaka mode when `VITE_PLAYBACK_ENGINE` is unset. To run the same branch with the existing HLS.js path as a control, set `VITE_PLAYBACK_ENGINE=hls` and redeploy the preview service. MP4 remains native in both modes.
-
-### Playback comparison checklist
-
-Use the same title, episode, source provider, device, browser and network for both runs. Record:
-
-1. Time from selecting Play/title to first visible video frame.
-2. Time from the first usable MSA source arriving to first frame.
-3. Whether playback starts successfully and whether English audio is selected.
-4. Startup stalls, fatal errors and fallback source changes.
-5. Seeking, pause/resume and manual source switching.
-6. Actual resolution after playback stabilizes.
-7. Results on desktop and Android/WebView.
-
-Test multiple sources rather than relying on a single title. Compare Shaka and HLS.js using the same source list and network conditions. Do not merge this experiment into `main` until the preview has been tested.
-
-## Parent website origin
-
-Configure `VITE_PARENT_SITE_URL` in the Render Static Site environment to the exact origin of the website embedding the player, for example `https://lumina-tv-wa.onrender.com` (no trailing slash). The player uses this origin as the `postMessage` target and accepts `LUMINA_CONFIG` only from this origin. Update this environment variable when the parent website domain changes, then trigger a new deploy because Vite environment variables are embedded at build time. If unset, wildcard messaging remains enabled for local development only.
-
-
 ## Playback engine
 
 Lumina uses HLS.js for HLS streams when Media Source Extensions are available, with native HLS as a browser fallback. MP4, M4V, WebM and other browser-supported progressive formats use the native HTML media element directly. MPEG-DASH is only attempted where the browser reports native DASH support; the Shaka dependency and mandatory audio verification gate have been removed. The player UI, source selection, English-first preference, adaptive source fallback and 1080p–1440p startup preference remain in place.
