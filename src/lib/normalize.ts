@@ -263,10 +263,14 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       id: `${resolverId}-${index}-${streamMap.size}`,
       resolverId,
       url,
+      directUrl: absolute(str(details.upstream_url || details.original_url || original), base),
+      proxyUrl: details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : (urlKind === 'zxc_proxy' && details.proxy_url ? absolute(str(details.proxy_url), base) : undefined),
       fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
       candidateUrls: [...new Set([
         url,
+        absolute(str(details.upstream_url || details.original_url || original), base),
         ...rawCandidates.map((value: string) => absolute(value, base)),
+        details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : '',
         proxy ? absolute(proxy, base) : ''
       ].filter(Boolean))],
       title: serverName,
