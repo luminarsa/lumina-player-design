@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { AudioLines, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
+import { AudioLines, Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
+import { detectAudioCapabilities, normalizeHlsAudioTracks, selectOptimalHlsAudioTrack, type AudioCapabilities, type HlsAudioTrackInfo } from './lib/audioCapabilities';
+import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
+import { languageDisplayName } from './lib/language';
 import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { loadWithShaka, isDashSource } from './lib/shakaPlayback';
@@ -98,6 +101,12 @@ export default function App() {
   const [sourceNotice, setSourceNotice] = useState('');
   const noticeTimerRef = useRef<number | null>(null);
   const manualFailureHandlerRef = useRef<(() => void) | null>(null);
+  const audioCapsRef = useRef<AudioCapabilities>({ ec3: false, ac4: false, aac51: false, opus51: false, aac: true, opus: true, maxChannels: 2 });
+  const dspRef = useRef<AdaptiveAudioDsp | null>(null);
+  const manualAudioTrackRef = useRef(false);
+  const [audioTracks, setAudioTracks] = useState<HlsAudioTrackInfo[]>([]);
+  const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
+  const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
 
 
 
@@ -198,6 +207,70 @@ export default function App() {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setSourceNotice(''), 5000);
   };
+
+  useEffect(() => {
+    let active = true;
+    void detectAudioCapabilities().then(caps => { if (active) audioCapsRef.current = caps; });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    saveAudioProfile(audioProfile);
+    if (dspRef.current && videoRef.current) dspRef.current.setProfile(audioProfile);
+  }, [audioProfile]);
+
+  useEffect(() => () => { dspRef.current?.destroy(); dspRef.current = null; }, []);
+
+  const syncShakaAudioTracks = (player: any, autoSelect = false) => {
+    const tracks = (player?.getAudioTracks?.() || []) as any[];
+    if (!tracks.length) { setAudioTracks([]); return; }
+    const activeIndex = tracks.findIndex(track => track.active);
+    const normalized = normalizeHlsAudioTracks(tracks, activeIndex, audioCapsRef.current);
+    setAudioTracks(normalized);
+    if (autoSelect && !manualAudioTrackRef.current) {
+      const best = selectOptimalHlsAudioTrack(tracks, audioCapsRef.current, 'en');
+      if (best >= 0 && best !== activeIndex) {
+        try { player.selectAudioTrack(tracks[best]); } catch { /* keep Shaka's current track */ }
+        setAudioTracks(normalizeHlsAudioTracks(tracks, best, audioCapsRef.current));
+      }
+    }
+  };
+
+  const ensureDspEngaged = (profile: AudioProfileId) => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (profile === 'studio') {
+      if (dspRef.current?.isAttachedTo(video)) {
+        dspRef.current.setProfile('studio');
+        setDspStatus('active');
+      } else setDspStatus('native-fallback');
+      return;
+    }
+    if (!dspRef.current) dspRef.current = new AdaptiveAudioDsp();
+    if (dspRef.current.attach(video, profile)) {
+      void dspRef.current.resume();
+      setDspStatus('active');
+    } else setDspStatus('native-fallback');
+  };
+
+  const selectAudioTrack = (index: number) => {
+    const player = shakaRef.current as any;
+    const tracks = (player?.getAudioTracks?.() || []) as any[];
+    const track = tracks[index];
+    if (!player || !track || !isEnglishCode(String(track.language || track.lang || ''))) return;
+    try {
+      player.selectAudioTrack(track);
+      manualAudioTrackRef.current = true;
+      syncShakaAudioTracks(player, false);
+      setActiveDockMenu(null);
+    } catch { /* leave the current track active if Shaka rejects the selection */ }
+  };
+
+  const selectAudioProfile = (profile: AudioProfileId) => {
+    setAudioProfile(profile);
+    ensureDspEngaged(profile);
+    setActiveDockMenu(null);
+  };
   useEffect(() => {
     if (!overlayMounted || busy || error) return;
     const frame = window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.paused-overlay .paused-primary')?.focus({ preventScroll: true }));
@@ -290,7 +363,12 @@ export default function App() {
         shakaRef.current = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
           if (fatal) onFatal?.('Stream playback error: ' + message);
         });
+        const shakaPlayer = shakaRef.current as any;
+        manualAudioTrackRef.current = false;
+        syncShakaAudioTracks(shakaPlayer, true);
+        shakaPlayer.addEventListener('trackschanged', () => syncShakaAudioTracks(shakaPlayer, true));
       } else {
+        setAudioTracks([]);
         video.src = playbackSource.url;
         video.load();
       }
@@ -591,6 +669,17 @@ export default function App() {
 
   useEffect(() => {
     const onRemoteKey = (event: KeyboardEvent) => {
+      if (busy) {
+        const exitButton = document.querySelector<HTMLButtonElement>('.loading-exit');
+        if (exitButton) {
+          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab'].includes(event.key)) {
+            event.preventDefault(); event.stopImmediatePropagation(); exitButton.focus(); return;
+          }
+          if (event.key === 'Enter' || event.key === 'NumpadEnter' || event.key === 'Select' || event.key === 'OK' || event.keyCode === 23 || event.keyCode === 66) {
+            event.preventDefault(); event.stopImmediatePropagation(); exitButton.click(); return;
+          }
+        }
+      }
       const target = event.target as HTMLElement | null;
       const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
       const unavailableWarning = document.querySelector<HTMLElement>('.center-state.error');
@@ -644,7 +733,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onRemoteKey, true);
     return () => window.removeEventListener('keydown', onRemoteKey, true);
-  }, [activeDockMenu, overlayMounted]);
+  }, [activeDockMenu, overlayMounted, busy]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.loading-exit')?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [busy]);
 
   useEffect(() => {
     if (error !== 'Movie is not yet available on Lumina') return;
@@ -809,8 +904,37 @@ export default function App() {
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
       {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
-      {!busy && activeDockMenu === 'sound' && <div className="menu sound-menu" role="dialog" aria-label="Sound Type"><h3>Sound Type</h3><div className="language-list"><div className="dock-menu-empty">{selected?.language || 'Default stream audio active'}</div></div></div>}
-      {!busy && activeDockMenu === 'audioMode' && <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode"><h3>Audio Mode</h3><div className="language-list"><div className="dock-menu-empty">Browser-managed audio playback</div></div></div>}
+      {!busy && activeDockMenu === 'sound' && (
+        <div className="menu sound-menu" role="dialog" aria-label="Sound Type">
+          <h3>Sound Type</h3>
+          <div className="language-list">
+            {audioTracks.some(track => isEnglishCode(track.lang)) ? audioTracks.filter(track => isEnglishCode(track.lang)).map(track => (
+              <button key={`${track.index}-${track.name}`} type="button" disabled={!track.supported} className={track.active ? 'selected' : ''} onClick={() => selectAudioTrack(track.index)}>
+                <span className="dock-menu-copy">
+                  <strong>{track.lang ? languageDisplayName(track.lang) : track.name} · {track.channelLabel}</strong>
+                  <small>{track.name} · {track.codec.toUpperCase()}{track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}{!track.supported ? ' · Device unsupported' : ''}</small>
+                </span>
+                {track.active && <Check size={16} />}
+              </button>
+            )) : <div className="dock-menu-empty">{selected ? `${languageDisplayName(selected.languageCode || selected.language || 'und')} · Default stream audio active` : 'Default stream audio active'}</div>}
+          </div>
+        </div>
+      )}
+      {!busy && activeDockMenu === 'audioMode' && (
+        <div className="menu audio-mode-menu" role="dialog" aria-label="Audio Mode">
+          <h3>Audio Mode</h3>
+          <div className="language-list">
+            {AUDIO_PROFILES.map(profile => {
+              const activeProfile = audioProfile === profile.id;
+              return <button key={profile.id} type="button" className={activeProfile ? 'selected' : ''} onClick={() => selectAudioProfile(profile.id)}>
+                <span className="dock-menu-copy"><strong>{profile.label}</strong><small>{profile.description}</small></span>
+                {activeProfile && <Check size={16} />}
+              </button>;
+            })}
+          </div>
+          {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Processing effects may be unavailable for this source or device.</p>}
+        </div>
+      )}
       {!busy && <div className={'control-dock ' + (controlsVisible || activeDockMenu ? 'visible' : '')}>
         <div className="timeline"><span>{fmt(clock)}</span><input aria-label="Seek" type="range" min="0" max={duration || 100} value={Math.min(clock, duration || 100)} onChange={event => { if (videoRef.current) videoRef.current.currentTime = Number(event.target.value); }} /><span>{fmt(duration)}</span></div>
         <div className="control-row">
