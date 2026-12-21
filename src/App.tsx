@@ -37,8 +37,8 @@ function isMkv(source: StreamSource) {
   ].filter(Boolean).join(' ');
   let decoded = values;
   try { decoded = decodeURIComponent(values); } catch { /* inspect the original URLs */ }
-  return /matroska|x-matroska|\.mkv(?:[?#&\\s]|$)/i.test(values) ||
-    /matroska|x-matroska|\.mkv(?:[?#&\\s]|$)/i.test(decoded);
+  return /matroska|x-matroska|\.mkv(?:[?#&\s]|$)/i.test(values) ||
+    /matroska|x-matroska|\.mkv(?:[?#&\s]|$)/i.test(decoded);
 }
 function isDash(source: StreamSource) {
   return /dash|application\/dash\+xml|\.mpd(?:[?#]|$)/i.test([source.sourceType, source.mimeType, source.url].join(' '));
