@@ -1087,7 +1087,7 @@ export default function App() {
     let noVideoTimer: number | null = null;
     let startupTimeout: number | null = null;
     let playRequested = false;
-    const startupDeadline = Date.now() + 12000;
+    let startupDeadline = Date.now() + 12000;
 
     const clearStartupWatchdog = () => {
       if (startupTimeout !== null) {
@@ -1125,6 +1125,8 @@ export default function App() {
       if (v.getAttribute('crossorigin') === 'anonymous' && !corsBlockedUrls.current.has(source.url)) {
         corsBlockedUrls.current.add(source.url);
         sourceSwitchPosition.current = v.currentTime || 0;
+        playRequested = false;
+        startupDeadline = Date.now() + 10000;
         setDspStatus('native-fallback');
         failoverStarted = false;
         v.removeAttribute('crossorigin');
