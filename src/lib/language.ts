@@ -145,7 +145,7 @@ export function languageDisplayName(codeOrName: string): string {
   const code = normalizeLanguageCode(codeOrName);
   if (code === 'und') {
     const trimmed = String(codeOrName || '').trim();
-    return trimmed && !NON_LANGUAGE_TOKENS.has(trimmed.toLowerCase()) ? trimmed : 'English';
+    return trimmed && !NON_LANGUAGE_TOKENS.has(trimmed.toLowerCase()) ? trimmed : 'Unknown';
   }
   if (DISPLAY_OVERRIDES[code]) return DISPLAY_OVERRIDES[code];
   try {

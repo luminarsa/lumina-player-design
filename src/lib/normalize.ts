@@ -105,17 +105,29 @@ function normalizeSubtitle(track: any, index: number, base: string): SubtitleTra
   };
 }
 
-function resolveVariantLanguage(variant: any, serverName: string): {
+function resolveVariantLanguage(variant: any, serverName: string, resolver?: any): {
   code: string;
   name: string;
   available: string[];
 } {
   // Check explicit language fields in order of reliability (filtering out codecs like "HEVC")
   const primaryCandidates = [
+    variant?.audio_language_code,
+    variant?.audio_language,
     variant?.language_code,
     variant?.language,
     variant?.language_name,
-    variant?.lang
+    variant?.lang,
+    variant?.audio?.language_code,
+    variant?.audio?.language,
+    variant?.metadata?.audio_language_code,
+    variant?.metadata?.audio_language,
+    variant?.metadata?.language_code,
+    variant?.metadata?.language,
+    resolver?.metadata?.audio_language_code,
+    resolver?.metadata?.audio_language,
+    resolver?.metadata?.language_code,
+    resolver?.metadata?.language
   ];
   let primaryCode = 'und';
   for (const candidate of primaryCandidates) {
@@ -133,10 +145,24 @@ function resolveVariantLanguage(variant: any, serverName: string): {
   if (primaryCode === 'und') {
     primaryCode = detectLanguageFromHint(variant?.metadata?.label);
   }
+  if (primaryCode === 'und') {
+    primaryCode = detectLanguageFromHint(variant?.metadata?.audio_label || resolver?.metadata?.label);
+  }
+  if (primaryCode === 'und') {
+    primaryCode = detectLanguageFromHint(variant?.label || variant?.title || variant?.name);
+  }
 
   // Missing language metadata is unknown, not English. The player must not
   // guess a language because the source has no explicit language declaration.
-  const audioTracks = Array.isArray(variant?.audio_tracks) ? variant.audio_tracks : [];
+  const audioTracks = [
+    ...(Array.isArray(variant?.audio_tracks) ? variant.audio_tracks : []),
+    ...(Array.isArray(variant?.audio?.tracks) ? variant.audio.tracks : []),
+    ...(Array.isArray(variant?.tracks?.audio) ? variant.tracks.audio : []),
+    ...(Array.isArray(variant?.metadata?.audio_tracks) ? variant.metadata.audio_tracks : []),
+    ...(Array.isArray(variant?.metadata?.audio?.tracks) ? variant.metadata.audio.tracks : []),
+    ...(Array.isArray(resolver?.audio_tracks) ? resolver.audio_tracks : []),
+    ...(Array.isArray(resolver?.metadata?.audio_tracks) ? resolver.metadata.audio_tracks : [])
+  ];
   const trackLanguages = audioTracks
     .map((track: any) => normalizeLanguageCode(track?.language_code || track?.language || track?.lang))
     .filter((code: string) => code !== 'und');
@@ -207,7 +233,7 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       'Source'
     ));
 
-    const { code: langCode, name: language, available } = resolveVariantLanguage(variant, serverName);
+    const { code: langCode, name: language, available } = resolveVariantLanguage(variant, serverName, resolver);
     const quality = qualityLabel(variant, resolver);
 
     const declaredType = str(variant.type || variant.format || resolver?.format || details.format, 'unknown').toLowerCase();
