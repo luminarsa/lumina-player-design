@@ -211,7 +211,6 @@ export default function App() {
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   const [audioProfile, setAudioProfile] = useState<AudioProfileId>(() => loadSavedAudioProfile());
   const [dspStatus, setDspStatus] = useState<'active' | 'native-fallback'>('native-fallback');
-  const [audioUnlocked, setAudioUnlocked] = useState(() => !isMobilePlayback());
 
 
 
@@ -344,28 +343,6 @@ export default function App() {
     } else setDspStatus('native-fallback');
   };
 
-  const enableMobileAudio = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    // This must run directly in the tap/click handler: mobile browsers gate
-    // audible media playback on a trusted user gesture.
-    video.defaultMuted = false;
-    video.muted = false;
-    video.volume = 1;
-    setVolume(1);
-    const playback = video.play();
-    void playback.then(() => {
-      setAudioUnlocked(true);
-      setAutoplayBlocked(false);
-      setError('');
-      setPlaying(true);
-    }).catch(() => {
-      // Keep the explicit prompt visible so the user can retry from a gesture.
-      setAudioUnlocked(false);
-      setAutoplayBlocked(true);
-    });
-  };
-
   const selectAudioProfile = (profile: AudioProfileId) => {
     setAudioProfile(profile);
     ensureDspEngaged(profile);
@@ -388,7 +365,6 @@ export default function App() {
     const previous = activeSourceRef.current || selected;
     if (!video || !previous || source.id === previous.id || manualSwitchRef.current) return;
     const resumeAt = video.currentTime || clock || 0;
-    const previousMuted = video.muted;
     const previousVolume = video.volume;
     manualSwitchRef.current = true;
     setOverlayMounted(false);
@@ -457,8 +433,9 @@ export default function App() {
       const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
         ? { ...candidate, url: candidate.proxyUrl } : candidate;
       video.preload = 'auto';
+      video.defaultMuted = false;
       video.volume = previousVolume;
-      video.muted = previousMuted;
+      video.muted = false;
       if (isHls(candidate) || isDash(candidate)) {
         shakaRef.current = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
           if (fatal) onFatal?.('Stream playback error: ' + message);
@@ -650,6 +627,7 @@ export default function App() {
         video.removeAttribute('src');
         video.replaceChildren();
         video.preload = 'auto';
+        video.defaultMuted = false;
         video.volume = volume;
         video.muted = false;
 
@@ -944,6 +922,7 @@ export default function App() {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
+      video.defaultMuted = false;
       video.muted = false;
       void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else video.pause();
@@ -1016,9 +995,11 @@ export default function App() {
     window.location.assign(url.toString());
   };
   return (
-    <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; void dspRef.current?.resume(); }} onPointerMove={revealControls}>
+    <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current) { videoRef.current.defaultMuted = false; videoRef.current.muted = false; } void dspRef.current?.resume(); }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
         onPlaying={event => {
+          event.currentTarget.defaultMuted = false;
+          event.currentTarget.muted = false;
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
           // Resume a previously suspended audio context whenever playback
           // returns to the foreground; native mobile playback remains intact.
@@ -1085,12 +1066,6 @@ export default function App() {
         ) : <button className="loading-exit" onClick={exit}><LogOut size={17} /> Exit</button>}
       </div>}
       {autoplayBlocked && !busy && !error && <div className="center-state"><span>The source is ready. Press Play to begin.</span><button className="loading-exit" onClick={handlePlayPause}><Play size={17} /> Play</button></div>}
-      {isMobilePlayback() && !audioUnlocked && !busy && !error && (
-        <div className="mobile-audio-prompt">
-          <span>Sound may be blocked by your mobile browser.</span>
-          <button type="button" onClick={enableMobileAudio}><Volume2 size={18} /> Enable sound</button>
-        </div>
-      )}
       {sourceNotice && <div className="source-fallback-notice" role="status" aria-live="polite">{sourceNotice}</div>}
       {nextVisible && nextEpisode && <button className="next-episode" onClick={advanceEpisode}><span>Next Episode</span><small>S{nextEpisode.season} · E{nextEpisode.episode} · {nextSeconds}s</small><i style={{ width: ((15 - nextSeconds) / 15) * 100 + '%' }} /></button>}
       {!busy && activeDockMenu === 'audioMode' && (
