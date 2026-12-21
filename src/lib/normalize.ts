@@ -39,7 +39,7 @@ export function isMp4Url(url: string, mimeType?: string, sourceType?: string): b
 }
 
 export function isDashUrl(url: string, mimeType?: string, sourceType?: string): boolean {
-  if (/dash|mpegurl/i.test(sourceType || '') || /application\\/dash\\+xml/i.test(mimeType || '')) return true;
+  if (/dash/i.test(sourceType || '') || /application\\/dash\\+xml/i.test(mimeType || '')) return true;
   return /\\.mpd(?:[?#&\\s]|$)/i.test(url) || /\\.mpd(?:[?#&\\s]|$)/i.test(safeDecode(url));
 }
 
