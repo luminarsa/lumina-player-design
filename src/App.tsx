@@ -175,67 +175,6 @@ function enableNativeAudioTrack(video: HTMLVideoElement): void {
   for (let index = 0; index < tracks.length; index++) tracks[index].enabled = index === chosen;
 }
 
-function getBufferedAhead(video: HTMLVideoElement): number {
-  const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-  try {
-    for (let index = video.buffered.length - 1; index >= 0; index--) {
-      const start = video.buffered.start(index);
-      const end = video.buffered.end(index);
-      if (current >= start - 0.5 && current <= end + 0.5) return Math.max(0, end - current);
-      if (end < current) break;
-    }
-  } catch { /* Some mobile media engines expose incomplete TimeRanges. */ }
-  return 0;
-}
-
-async function waitForBufferedAhead(
-  video: HTMLVideoElement,
-  targetSeconds: number,
-  timeoutMs = 18000,
-  cancelled: () => boolean = () => false,
-): Promise<number> {
-  const target = Math.max(3, targetSeconds);
-  return new Promise(resolve => {
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      window.clearInterval(poll);
-      window.clearTimeout(timeout);
-      video.removeEventListener('progress', check);
-      video.removeEventListener('canplay', check);
-      video.removeEventListener('timeupdate', check);
-      video.removeEventListener('loadeddata', check);
-      resolve(getBufferedAhead(video));
-    };
-    const check = () => {
-      if (cancelled()) return finish();
-      const ahead = getBufferedAhead(video);
-      const remaining = Number.isFinite(video.duration) ? Math.max(0, video.duration - video.currentTime) : Infinity;
-      const needed = Math.min(target, remaining);
-      if (video.ended || (ahead >= needed && ahead >= Math.min(3, needed)) ||
-          (video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA && ahead >= Math.min(4, needed))) finish();
-    };
-    const poll = window.setInterval(check, 250);
-    const timeout = window.setTimeout(finish, timeoutMs);
-    video.addEventListener('progress', check);
-    video.addEventListener('canplay', check);
-    video.addEventListener('timeupdate', check);
-    video.addEventListener('loadeddata', check);
-    check();
-  });
-}
-
-function mobileStartupBufferTarget(): number {
-  const connection = (navigator as Navigator & {
-    connection?: { downlink?: number; effectiveType?: string };
-  }).connection;
-  const type = String(connection?.effectiveType || '').toLowerCase();
-  const downlink = Number(connection?.downlink || 0);
-  if (type === 'slow-2g' || type === '2g' || type === '3g' || (downlink > 0 && downlink < 2)) return 6;
-  return isMobilePlayback() ? 10 : 12;
-}
-
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -727,12 +666,8 @@ export default function App() {
           if (closed || thisAttempt !== attemptId) return;
           try {
             enableNativeAudioTrack(video);
-            const bufferedAhead = await waitForBufferedAhead(video, mobileStartupBufferTarget(), 20000, () => closed || thisAttempt !== attemptId);
-            if (closed || thisAttempt !== attemptId) return;
-            if (bufferedAhead < 2.5 && !video.ended && activeCandidateIndex + 1 < candidateQueue.length) {
-              handleFailure('The source could not build enough startup buffer. Trying a lower-bitrate source.');
-              return;
-            }
+            // Start as soon as the browser reports playable media. Let the
+            // browser and HLS.js continue filling buffers during playback.
             await video.play();
             if (closed || thisAttempt !== attemptId) return;
             setAutoplayBlocked(false);
