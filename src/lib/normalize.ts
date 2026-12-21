@@ -39,13 +39,13 @@ export function isMp4Url(url: string, mimeType?: string, sourceType?: string): b
 }
 
 export function isDashUrl(url: string, mimeType?: string, sourceType?: string): boolean {
-  if (/dash/i.test(sourceType || '') || /application\\/dash\\+xml/i.test(mimeType || '')) return true;
-  return /\\.mpd(?:[?#&\\s]|$)/i.test(url) || /\\.mpd(?:[?#&\\s]|$)/i.test(safeDecode(url));
+  if (/dash/i.test(sourceType || '') || /application\/dash\+xml/i.test(mimeType || '')) return true;
+  return /\.mpd(?:[?#&\s]|$)/i.test(url) || /\.mpd(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
 export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
   if (/matroska|x-matroska|mkv/i.test(sourceType || '') || /matroska|x-matroska/i.test(mimeType || '')) return true;
-  return /\\.mkv(?:[?#&\\s]|$)/i.test(url) || /\\.mkv(?:[?#&\\s]|$)/i.test(safeDecode(url));
+  return /\.mkv(?:[?#&\s]|$)/i.test(url) || /\.mkv(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
 function cleanServerName(raw: string): string {
