@@ -200,6 +200,8 @@ export default function App() {
   const stallCount = useRef(0);
   const sourceSwitchPosition = useRef<number | null>(null);
   const initialPlaybackDeadlineRef = useRef<number>(0);
+  const startupHardDeadlineRef = useRef<number>(0);
+  const sourceDiscoveryCompleteRef = useRef(false);
   const lowBufferSamples = useRef(0);
   const healthyBufferSince = useRef(0);
   const lastAdaptiveSwitch = useRef(0);
@@ -624,7 +626,9 @@ export default function App() {
     setErrorMessage('');
     setStarted(false);
     playbackStartedRef.current = false;
-    initialPlaybackDeadlineRef.current = Date.now() + 15000;
+    startupHardDeadlineRef.current = Date.now() + 20000;
+    initialPlaybackDeadlineRef.current = startupHardDeadlineRef.current;
+    sourceDiscoveryCompleteRef.current = false;
     sourceTransitionPendingRef.current = false;
     setSources([]);
     setSubs([]);
@@ -656,9 +660,11 @@ export default function App() {
     let startupCandidateTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
     let discoveryCheckTimer: number | null = null;
+    let hardDeadlineTimer: number | null = null;
     let httpFallbackFinished = false;
+    let startupWindowElapsed = false;
     const discoveryStartedAt = Date.now();
-    const maxDiscoveryMs = 12000;
+    const maxDiscoveryMs = 8000;
 
     const startupTier = (item: StreamSource) => {
       const rank = qualityRank(item.quality);
@@ -708,7 +714,6 @@ export default function App() {
       setSources(ordered);
       setActive(0);
       setQuality('Auto');
-      setBusy(false);
       setErrorMessage('');
       return true;
     };
@@ -737,13 +742,8 @@ export default function App() {
       // Start as soon as the first eligible English source arrives. The six
       // second deadline is a hard upper bound on discovery waiting, not a
       // mandatory delay before loading a source.
-      if (hasEnglishSource() && startupCandidateTimer === null) {
-        // Briefly coalesce near-simultaneous resolver events so a 1080p–1440p
-        // source can beat a much heavier 4K result without waiting for discovery.
-        startupCandidateTimer = window.setTimeout(() => {
-          startupCandidateTimer = null;
-          lockStartupSelection();
-        }, 650);
+      if (startupWindowElapsed && hasEnglishSource()) {
+        lockStartupSelection();
       }
     };
 
@@ -770,11 +770,13 @@ export default function App() {
     };
 
     const finishDiscoveryIfExhausted = () => {
-      if (startupSelectionLocked || hasEnglishSource()) return;
-      const timedOut = Date.now() - discoveryStartedAt >= maxDiscoveryMs;
-      if ((streamFinished && httpFallbackFinished) || (timedOut && httpFallbackFinished)) {
-        setBusy(false);
-        setErrorMessage(unavailableMessage());
+      if (startupSelectionLocked) return;
+      if (streamFinished && httpFallbackFinished) {
+        sourceDiscoveryCompleteRef.current = true;
+        if (!hasEnglishSource()) {
+          setBusy(false);
+          setErrorMessage(unavailableMessage());
+        }
       }
     };
 
@@ -815,6 +817,7 @@ export default function App() {
           publishSources(normalized.streams);
           publishSubtitles(normalized.subtitles);
           httpFallbackFinished = true;
+          if (streamFinished) sourceDiscoveryCompleteRef.current = true;
           if (hasEnglishSource()) {
             setErrorMessage('');
           } else {
@@ -827,6 +830,7 @@ export default function App() {
           attempt += 1;
           if (attempt >= (type === 'movie' ? 2 : 5)) {
             httpFallbackFinished = true;
+            if (streamFinished) sourceDiscoveryCompleteRef.current = true;
             finishDiscoveryIfExhausted();
             scheduleDiscoveryCheck(4000);
             return;
@@ -872,13 +876,19 @@ export default function App() {
           publishSubtitles(normalized.subtitles);
         } else if (event.type === 'complete') {
           streamFinished = true;
-          if (!hasEnglishSource()) {
+          if (hasEnglishSource()) {
+            sourceDiscoveryCompleteRef.current = true;
+            lockStartupSelection();
+          } else {
             void loadHttpFallback();
             finishDiscoveryIfExhausted();
           }
         } else if (event.type === 'stream_error') {
           streamFinished = true;
-          if (!hasEnglishSource()) {
+          if (hasEnglishSource()) {
+            sourceDiscoveryCompleteRef.current = true;
+            lockStartupSelection();
+          } else {
             void loadHttpFallback();
             finishDiscoveryIfExhausted();
           }
@@ -891,7 +901,10 @@ export default function App() {
       };
       socket.onclose = () => {
         streamFinished = true;
-        if (!hasEnglishSource()) {
+        if (hasEnglishSource()) {
+          sourceDiscoveryCompleteRef.current = true;
+          lockStartupSelection();
+        } else {
           void loadHttpFallback();
           finishDiscoveryIfExhausted();
         }
@@ -905,9 +918,18 @@ export default function App() {
     // for the entire provider fan-out to finish.
     startupSelectionTimer = window.setTimeout(() => {
       startupSelectionTimer = null;
-      // Six seconds is the first discovery window, not a failure deadline.
-      if (!lockStartupSelection()) scheduleDiscoveryCheck(4000);
-    }, 6000);
+      startupWindowElapsed = true;
+      // Eight seconds is the bounded source-collection window. Choose the best
+      // English source available now; the remaining startup budget is for playback.
+      if (!lockStartupSelection()) scheduleDiscoveryCheck(1000);
+    }, maxDiscoveryMs);
+
+    hardDeadlineTimer = window.setTimeout(() => {
+      if (!playbackStartedRef.current && !stopped) {
+        setBusy(false);
+        setErrorMessage(unavailableMessage());
+      }
+    }, Math.max(0, startupHardDeadlineRef.current - Date.now()));
 
     startupFallbackTimer = window.setTimeout(() => {
       if (!startupSelectionLocked && !hasEnglishSource()) {
@@ -922,6 +944,7 @@ export default function App() {
       if (startupCandidateTimer !== null) window.clearTimeout(startupCandidateTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
       if (discoveryCheckTimer !== null) window.clearTimeout(discoveryCheckTimer);
+      if (hardDeadlineTimer !== null) window.clearTimeout(hardDeadlineTimer);
       failoverRetryTimers.current.forEach(timer => window.clearTimeout(timer));
       failoverRetryTimers.current.clear();
       failoverRetryCounts.current.clear();
