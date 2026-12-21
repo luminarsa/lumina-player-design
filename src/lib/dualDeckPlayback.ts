@@ -3,7 +3,7 @@ import type { StreamSource } from '../types';
 import { normalizeLanguageCode } from './language';
 
 export type PlaybackDeckId = 0 | 1;
-export type DeckFormat = 'hls' | 'mp4' | 'other';
+export type DeckFormat = 'hls' | 'mp4' | 'webm' | 'mkv' | 'other';
 
 export interface DeckProbeResult {
   playable: boolean;
@@ -111,6 +111,8 @@ export class DualDeckPlaybackEngine {
     const value = (source.mimeType || source.sourceType || '').toLowerCase();
     const url = source.url.toLowerCase().split('?')[0];
     if (value.includes('mpegurl') || value.includes('hls') || url.endsWith('.m3u8')) return 'hls';
+    if (value.includes('matroska') || value.includes('mkv') || url.endsWith('.mkv')) return 'mkv';
+    if (value.includes('webm') || url.endsWith('.webm')) return 'webm';
     if (value.includes('mp4') || url.endsWith('.mp4') || url.endsWith('.m4v')) return 'mp4';
     return 'other';
   }
@@ -142,6 +144,10 @@ export class DualDeckPlaybackEngine {
     video.preload = 'auto';
 
     const format = this.formatOf(source);
+    if (format === 'mkv' && !video.canPlayType(source.mimeType || 'video/x-matroska')) {
+      deck.languageError = 'MKV container is not supported by this browser';
+      return;
+    }
     if (format === 'hls' && Hls.isSupported()) {
       video.removeAttribute('crossorigin');
       const hls = new Hls({
