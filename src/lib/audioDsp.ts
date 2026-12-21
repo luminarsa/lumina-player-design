@@ -100,60 +100,55 @@ export class AdaptiveAudioDsp {
   private limiter: DynamicsCompressorNode | null = null;
   private profileGains: Record<AudioProfileId, GainNode> | null = null;
   private currentProfile: AudioProfileId = 'studio';
+  private nativeFallback = false;
   private destroyed = false;
 
   public attach(video: HTMLVideoElement, profile: AudioProfileId): boolean {
     if (this.destroyed) return false;
     this.currentProfile = profile;
     if (this.video === video && this.ctx && this.source) {
+      if (this.nativeFallback) return false;
       this.setProfile(profile);
       return true;
     }
-
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return false;
-
+    let ctx: AudioContext | null = null;
+    let source: MediaElementAudioSourceNode | null = null;
     try {
-      const ctx = new AudioCtx({ latencyHint: 'playback' });
-      const source = ctx.createMediaElementSource(video);
+      ctx = new AudioCtx({ latencyHint: 'playback' });
+      source = ctx.createMediaElementSource(video);
+      // A MediaElementAudioSourceNode permanently captures its video element.
+      // Connect a native safety route before building optional DSP effects.
+      source.connect(ctx.destination);
+      this.ctx = ctx;
+      this.video = video;
+      this.source = source;
+      this.nativeFallback = true;
+      void ctx.resume().catch(() => {});
       const inputGain = ctx.createGain();
       inputGain.gain.value = 1.0;
-
-      // Final Brickwall Limiter (threshold: -1dB, ratio: 20, fast attack)
       const limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -1;
       limiter.knee.value = 0;
       limiter.ratio.value = 20;
       limiter.attack.value = 0.001;
       limiter.release.value = 0.08;
-
-      source.connect(inputGain);
-
-      // 1. Studio Pass-Through (bit-accurate unity gain, zero EQ)
       const studioGain = ctx.createGain();
       inputGain.connect(studioGain);
       studioGain.connect(limiter);
-
-      // 2. Headphone Spatial (Binaural 3D: Mid/Side widening + crossfeed + HRTF + Convolver)
       const spatialGain = ctx.createGain();
       this.buildSpatialGraph(ctx, inputGain, spatialGain);
       spatialGain.connect(limiter);
-
-      // 3. Cinema / TV Enhance (65Hz sub-bass shelf + mid clarity + 10kHz+ air)
       const cinemaGain = ctx.createGain();
       this.buildCinemaGraph(ctx, inputGain, cinemaGain);
       cinemaGain.connect(limiter);
-
-      // 4. Clear Dialogue / Mobile (Night Mode compressor + 2.5kHz vocal presence boost)
       const dialogueGain = ctx.createGain();
       this.buildDialogueGraph(ctx, inputGain, dialogueGain);
       dialogueGain.connect(limiter);
-
       limiter.connect(ctx.destination);
-
-      this.ctx = ctx;
-      this.video = video;
-      this.source = source;
+      source.connect(inputGain);
+      source.disconnect(ctx.destination);
       this.inputGain = inputGain;
       this.limiter = limiter;
       this.profileGains = {
@@ -162,11 +157,27 @@ export class AdaptiveAudioDsp {
         cinema: cinemaGain,
         dialogue: dialogueGain,
       };
-
+      this.nativeFallback = false;
       this.applyProfileInstant(profile);
       this.syncDestinationChannels();
       return true;
     } catch {
+      // Never leave a captured media element with a disconnected audio route.
+      if (ctx && source) {
+        try {
+          source.disconnect();
+          source.connect(ctx.destination);
+        } catch {
+          // Keep the browser's best available route.
+        }
+        this.ctx = ctx;
+        this.video = video;
+        this.source = source;
+        this.nativeFallback = true;
+        void ctx.resume().catch(() => {});
+      } else if (ctx && ctx.state !== 'closed') {
+        void ctx.close();
+      }
       return false;
     }
   }
@@ -389,7 +400,7 @@ export class AdaptiveAudioDsp {
   }
 
   public isAttachedTo(video: HTMLVideoElement | null): boolean {
-    return Boolean(video && this.video === video && this.ctx && this.source);
+    return Boolean(video && this.video === video && this.ctx && this.source && !this.nativeFallback);
   }
 
   public destroy(): void {
