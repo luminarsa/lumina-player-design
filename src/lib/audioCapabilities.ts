@@ -1,3 +1,5 @@
+import { normalizeLanguageCode } from './language';
+
 export interface AudioCapabilities {
   ec3: boolean;
   ac4: boolean;
@@ -159,7 +161,7 @@ export function selectOptimalHlsAudioTrack(
   // English is mandatory for Lumina playback. Never silently choose a
   // non-English or unlabelled track when an English track is unavailable.
   const languageCandidates = langTarget
-    ? parsed.filter(track => track.lang.split('-')[0] === langTarget)
+    ? parsed.filter(track => normalizeLanguageCode(track.lang) === langTarget)
     : parsed;
   if (langTarget && !languageCandidates.length) return -1;
   const candidates = languageCandidates.filter(track => track.supported);
