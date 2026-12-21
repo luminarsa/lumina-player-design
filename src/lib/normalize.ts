@@ -29,6 +29,16 @@ export function isMp4Url(url: string, mimeType?: string, sourceType?: string): b
   return /\.mp4(?:[?#&\s]|$)/i.test(url) || /\.mp4(?:[?#&\s]|$)/i.test(safeDecode(url));
 }
 
+export function isWebmUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/webm/i.test(sourceType || '') || /video\/webm/i.test(mimeType || '')) return true;
+  return /\.webm(?:[?#&\s]|$)/i.test(url) || /\.webm(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
+export function isMkvUrl(url: string, mimeType?: string, sourceType?: string): boolean {
+  if (/mkv|matroska/i.test(sourceType || '') || /matroska/i.test(mimeType || '')) return true;
+  return /\.mkv(?:[?#&\s]|$)/i.test(url) || /\.mkv(?:[?#&\s]|$)/i.test(safeDecode(url));
+}
+
 function cleanServerName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Server';
@@ -204,12 +214,17 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       ? details.playback_candidates.map(candidateUrl).filter(Boolean)
       : [];
     const original = str(variant.url || details.original_url || details.upstream_url).trim();
-    const proxy = str(details.proxy_url).trim();
+    const resolverProxy = str(details.resolver_proxy_url || details.proxy_url).trim();
+    const msaProxy = str(details.msa_proxy_url).trim();
+    const proxy = resolverProxy || msaProxy;
+    const requiresProxy = details.requires_proxy === true || variant.requires_proxy === true;
     const urlKind = str(details.url_kind || variant.url_kind).toLowerCase();
 
-    const orderedUrls: unknown[] = urlKind === 'direct'
-      ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, details.proxy_url]
-      : [...rawCandidates, details.proxy_url, variant.url, details.original_url, details.upstream_url];
+    const orderedUrls: unknown[] = requiresProxy
+      ? [resolverProxy, msaProxy, ...rawCandidates, details.original_url, details.upstream_url, variant.url]
+      : urlKind === 'direct'
+        ? [details.original_url, details.upstream_url, variant.url, ...rawCandidates, resolverProxy, msaProxy]
+        : [...rawCandidates, resolverProxy, msaProxy, variant.url, details.original_url, details.upstream_url];
 
     const selected = orderedUrls
       .map((value: unknown) => str(value).trim())
@@ -237,11 +252,15 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     const quality = qualityLabel(variant, resolver);
 
     const declaredType = str(variant.type || variant.format || resolver?.format || details.format, 'unknown').toLowerCase();
-    const sourceType = isMp4Url(url, undefined, declaredType)
+    const sourceType = isMp4Url(url, variant.mime_type || variant.mimeType, declaredType)
       ? 'mp4'
-      : isHlsUrl(url, undefined, declaredType)
+      : isHlsUrl(url, variant.mime_type || variant.mimeType, declaredType)
         ? 'hls'
-        : declaredType;
+        : isWebmUrl(url, variant.mime_type || variant.mimeType, declaredType)
+          ? 'webm'
+          : isMkvUrl(url, variant.mime_type || variant.mimeType, declaredType)
+            ? 'mkv'
+            : declaredType;
 
     const dedupeKey = `${url}|${langCode}`;
     const existing = streamMap.get(dedupeKey);
@@ -264,14 +283,14 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
       resolverId,
       url,
       directUrl: absolute(str(details.upstream_url || details.original_url || original), base),
-      proxyUrl: details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : (urlKind === 'zxc_proxy' && details.proxy_url ? absolute(str(details.proxy_url), base) : undefined),
+      proxyUrl: proxy ? absolute(proxy, base) : (urlKind === 'zxc_proxy' && details.proxy_url ? absolute(str(details.proxy_url), base) : undefined),
       fallbackUrl: fallbackUrl ? absolute(fallbackUrl, base) : '',
       candidateUrls: [...new Set([
         url,
         absolute(str(details.upstream_url || details.original_url || original), base),
         ...rawCandidates.map((value: string) => absolute(value, base)),
-        details.msa_proxy_url ? absolute(str(details.msa_proxy_url), base) : '',
-        proxy ? absolute(proxy, base) : ''
+        resolverProxy ? absolute(resolverProxy, base) : '',
+        msaProxy ? absolute(msaProxy, base) : ''
       ].filter(Boolean))],
       title: serverName,
       serverName,
@@ -286,7 +305,11 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
         ? 'application/vnd.apple.mpegurl'
         : sourceType === 'mp4'
           ? 'video/mp4'
-          : str(variant.mime_type || variant.mimeType),
+          : sourceType === 'webm'
+            ? 'video/webm'
+            : sourceType === 'mkv'
+              ? 'video/x-matroska'
+              : str(variant.mime_type || variant.mimeType),
       headers: metadataHeaders && typeof metadataHeaders === 'object' ? metadataHeaders : undefined
     });
   };
