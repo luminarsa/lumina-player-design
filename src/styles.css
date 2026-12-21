@@ -875,3 +875,22 @@ input[type=range]{accent-color:var(--accent)}
 .unavailable-actions button{min-width:124px;min-height:46px;padding:12px 20px;border:1px solid #ffffff55;border-radius:8px;background:#ffffff12;color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .unavailable-actions .unavailable-retry{background:#f4f4f4;color:#111;border-color:#f4f4f4}
 .unavailable-actions button:hover,.unavailable-actions button:focus-visible{filter:brightness(1.12);outline:2px solid #fff;outline-offset:3px}
+
+
+/* Mobile browsers may require a direct, visible user gesture before audio
+   can be enabled. Keep this small prompt separate from the player controls. */
+.mobile-audio-prompt{
+  position:absolute;z-index:11;left:50%;top:50%;transform:translate(-50%,-50%);
+  display:flex;flex-direction:column;align-items:center;gap:12px;
+  width:min(88vw,340px);padding:18px 20px;border:1px solid #ffffff35;border-radius:14px;
+  background:rgba(8,8,8,.92);color:#fff;text-align:center;
+  box-shadow:0 14px 44px #000b;backdrop-filter:blur(14px);
+}
+.mobile-audio-prompt span{font-size:13px;line-height:1.45;color:#ddd}
+.mobile-audio-prompt button{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  min-height:46px;padding:11px 20px;border:1px solid var(--accent);
+  border-radius:999px;background:var(--accent);color:#080808;
+  font:inherit;font-size:14px;font-weight:750;cursor:pointer;
+}
+.mobile-audio-prompt button:focus-visible{outline:3px solid #fff;outline-offset:3px}
