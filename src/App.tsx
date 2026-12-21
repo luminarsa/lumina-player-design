@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import dashjs from 'dashjs';
 import type { CSSProperties } from 'react';
 import { Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
