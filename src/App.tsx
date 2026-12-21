@@ -387,6 +387,7 @@ export default function App() {
           setAutoplayBlocked(false);
         } else throw reason;
       }
+      if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
       if ('requestVideoFrameCallback' in video) {
         await new Promise<void>(resolve => {
           const timer = window.setTimeout(resolve, 1200);
@@ -841,7 +842,7 @@ export default function App() {
     window.location.assign(url.toString());
   };
   return (
-    <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; }} onPointerMove={revealControls}>
+    <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; void dspRef.current?.resume(); }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
         onPlaying={event => {
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
