@@ -255,8 +255,8 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
     if (!/^https?:\/\//i.test(playableUrl) || (isProxyRelayUrl(playableUrl) && playableUrl !== proxyUrl)) return;
 
     const fallbackUrl = rawCandidates
-      .map(value => absolute(value, base))
-      .find(value => /^https?:\/\//i.test(value) && value !== url) || '';
+      .map((value: string) => absolute(value, base))
+      .find((value: string) => /^https?:\/\//i.test(value) && value !== url) || '';
 
     addSubtitleList(variant.available_subtitles);
     addSubtitleList(variant.resolver_subtitles);
