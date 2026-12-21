@@ -466,9 +466,10 @@ export default function App() {
         video.current = promotedVideo;
         dspRef.current = dspByVideoRef.current.get(promotedVideo) || null;
         if (dspRef.current) void dspRef.current.resume();
+        const promotedShaka = engine.activeShaka;
         const previousShaka = shakaPlayerRef.current;
-        shakaPlayerRef.current = null;
-        if (previousShaka) void previousShaka.destroy();
+        shakaPlayerRef.current = promotedShaka;
+        if (previousShaka && previousShaka !== promotedShaka) void previousShaka.destroy();
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
@@ -1029,6 +1030,7 @@ export default function App() {
     ) {
       handoffSourceUrlRef.current = null;
       const promotedHls = dualDeckRef.current.activeHls;
+      shakaPlayerRef.current = dualDeckRef.current.activeShaka;
       hls.current = promotedHls;
       setBusy(false);
       setStarted(true);
@@ -1463,7 +1465,7 @@ export default function App() {
         hls.current = null;
       }
       const activeShaka = shakaPlayerRef.current;
-      if (activeShaka) {
+      if (activeShaka && activeShaka.getMediaElement() === v) {
         shakaPlayerRef.current = null;
         void activeShaka.destroy();
       }
