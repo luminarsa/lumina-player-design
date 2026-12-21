@@ -39,7 +39,7 @@ function formatName(source: StreamSource) {
   if (isDash(source)) return 'DASH';
   if (isMkv(source)) return 'MKV';
   if (isWebm(source)) return 'WebM';
-  if (isMp4(source)) return /\\.m4v(?:[?#]|$)/i.test(source.url) ? 'M4V' : 'MP4';
+  if (isMp4(source)) return /\.m4v(?:[?#]|$)/i.test(source.directUrl || source.url) ? 'M4V' : 'MP4';
   return 'Unsupported';
 }
 function requiresProxyForHeaders(source: StreamSource) {
