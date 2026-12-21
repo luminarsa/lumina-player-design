@@ -95,6 +95,24 @@ function estimatedNetworkQualityCap(): number {
   return 360;
 }
 
+function enableNativeAudioTrack(video: HTMLVideoElement): void {
+  const tracks = (video as HTMLVideoElement & {
+    audioTracks?: { length: number; [index: number]: { language?: string; enabled: boolean } };
+  }).audioTracks;
+  if (!tracks?.length) return;
+  let chosen = -1;
+  for (let index = 0; index < tracks.length; index++) {
+    const track = tracks[index];
+    if (track.enabled && chosen < 0) chosen = index;
+    if (String(track.language || '').toLowerCase().startsWith('en')) {
+      chosen = index;
+      break;
+    }
+  }
+  if (chosen < 0) chosen = 0;
+  for (let index = 0; index < tracks.length; index++) tracks[index].enabled = index === chosen;
+}
+
 function getBufferedAhead(video: HTMLVideoElement): number {
   const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
   try {
@@ -450,6 +468,7 @@ export default function App() {
         video.load();
       }
       await waitForReady();
+      enableNativeAudioTrack(video);
       await seekTo(position);
       await waitForBufferedAhead(video, mobileStartupBufferTarget(), 22000);
       try {
@@ -670,6 +689,7 @@ export default function App() {
         const playWhenReady = async () => {
           if (closed) return;
           try {
+            enableNativeAudioTrack(video);
             const bufferedAhead = await waitForBufferedAhead(video, mobileStartupBufferTarget(), 20000, () => closed || thisAttempt !== attemptId);
             if (closed || thisAttempt !== attemptId) return;
             if (bufferedAhead < 2.5 && !video.ended && activeCandidateIndex + 1 < candidateQueue.length) {
@@ -995,10 +1015,6 @@ export default function App() {
   return (
     <main className="player-shell" style={{ '--accent': accentCss } as CSSProperties & { '--accent': string }} onPointerDown={() => { if (videoRef.current?.muted) videoRef.current.muted = false; void dspRef.current?.resume(); }} onPointerMove={revealControls}>
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
-        onVolumeChange={event => {
-          const current = event.currentTarget;
-          if (!current.muted && current.volume > 0) setAudioUnlocked(true);
-        }}
         onPlaying={event => {
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
           // Resume a previously suspended audio context whenever playback
