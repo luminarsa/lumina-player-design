@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { AudioLines, Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
-import { detectAudioCapabilities, normalizeHlsAudioTracks, selectOptimalHlsAudioTrack, type AudioCapabilities, type HlsAudioTrackInfo } from './lib/audioCapabilities';
+import { detectAudioCapabilities, formatAudioCodecLabel, normalizeHlsAudioTracks, selectOptimalHlsAudioTrack, type AudioCapabilities, type HlsAudioTrackInfo } from './lib/audioCapabilities';
 import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
 import { languageDisplayName } from './lib/language';
 import { openMediaSourceStream } from './lib/api';
@@ -101,7 +101,7 @@ export default function App() {
   const [sourceNotice, setSourceNotice] = useState('');
   const noticeTimerRef = useRef<number | null>(null);
   const manualFailureHandlerRef = useRef<(() => void) | null>(null);
-  const audioCapsRef = useRef<AudioCapabilities>({ ec3: false, ac4: false, aac51: false, opus51: false, aac: true, opus: true, maxChannels: 2 });
+  const audioCapsRef = useRef<AudioCapabilities>({ ec3: false, ac3: false, ac4: false, aac51: false, opus51: false, aac: true, opus: true, maxChannels: 2 });
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   const manualAudioTrackRef = useRef(false);
   const [audioTracks, setAudioTracks] = useState<HlsAudioTrackInfo[]>([]);
@@ -917,7 +917,7 @@ export default function App() {
               <button key={`${track.index}-${track.name}`} type="button" disabled={!track.supported} className={track.active ? 'selected' : ''} onClick={() => selectAudioTrack(track.index)}>
                 <span className="dock-menu-copy">
                   <strong>{track.lang ? languageDisplayName(track.lang) : track.name} · {track.channelLabel}</strong>
-                  <small>{track.name} · {track.codec.toUpperCase()}{track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}{!track.supported ? ' · Device unsupported' : ''}</small>
+                  <small>{track.name} · {track.name.toLowerCase().includes('atmos') ? 'Dolby Atmos' : formatAudioCodecLabel(track.codec)}{track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}{!track.supported ? ' · Device unsupported' : ''}</small>
                 </span>
                 {track.active && <Check size={16} />}
               </button>
