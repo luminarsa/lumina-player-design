@@ -589,6 +589,9 @@ export default function App() {
     qualityModeRef.current = 'auto';
     activeLanguageRef.current = 'en';
     manualHlsAudioTrack.current = null;
+    failoverRetryTimers.current.forEach(timer => window.clearTimeout(timer));
+    failoverRetryTimers.current.clear();
+    failoverRetryCounts.current.clear();
     failed.current.clear();
     failedUrls.current.clear();
     downgraded.current.clear();
@@ -849,6 +852,9 @@ export default function App() {
       if (startupSelectionTimer !== null) window.clearTimeout(startupSelectionTimer);
       if (startupFallbackTimer !== null) window.clearTimeout(startupFallbackTimer);
       if (discoveryCheckTimer !== null) window.clearTimeout(discoveryCheckTimer);
+      failoverRetryTimers.current.forEach(timer => window.clearTimeout(timer));
+      failoverRetryTimers.current.clear();
+      failoverRetryCounts.current.clear();
       controller.abort();
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     };
