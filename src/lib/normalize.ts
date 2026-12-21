@@ -169,11 +169,14 @@ function resolveVariantLanguage(variant: any, serverName: string, resolver?: any
     ...(Array.isArray(variant?.tracks?.audio) ? variant.tracks.audio : []),
     ...(Array.isArray(variant?.metadata?.audio_tracks) ? variant.metadata.audio_tracks : []),
     ...(Array.isArray(variant?.metadata?.audio?.tracks) ? variant.metadata.audio.tracks : []),
+    ...(Array.isArray(variant?.multi_languages) ? variant.multi_languages : []),
+    ...(Array.isArray(variant?.available_languages) ? variant.available_languages : []),
+    ...(Array.isArray(variant?.metadata?.multi_languages) ? variant.metadata.multi_languages : []),
     ...(Array.isArray(resolver?.audio_tracks) ? resolver.audio_tracks : []),
     ...(Array.isArray(resolver?.metadata?.audio_tracks) ? resolver.metadata.audio_tracks : [])
   ];
   const trackLanguages = audioTracks
-    .map((track: any) => normalizeLanguageCode(track?.language_code || track?.language || track?.lang))
+    .map((track: any) => normalizeLanguageCode(typeof track === 'string' ? track : (track?.language_code || track?.language || track?.lang || track?.code || track?.name)))
     .filter((code: string) => code !== 'und');
 
   const available = [...new Set([primaryCode, ...trackLanguages])];
@@ -308,7 +311,9 @@ export function normalizePayload(payload: AggregatorResponse, base: string): {
   for (const resolver of payload.results || []) {
     if (!resolver || typeof resolver !== 'object') continue;
     addSubtitleList(resolver.subtitles);
-    if (resolver.success === false) continue;
+    // A resolver may report a partial/error status while still returning valid
+    // variants. Judge each URL/language candidate independently instead of
+    // discarding the entire result envelope.
     const variants = Array.isArray(resolver.variants) ? resolver.variants : [];
     for (let i = 0; i < variants.length; i++) {
       processVariant(variants[i], resolver, i);
