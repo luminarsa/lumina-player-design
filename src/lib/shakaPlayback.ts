@@ -45,12 +45,30 @@ export async function loadWithShaka(
   }
 
   const player = new shaka.Player(video);
+  const connection = (navigator as Navigator & {
+    connection?: { downlink?: number; effectiveType?: string; saveData?: boolean };
+  }).connection;
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  let estimatedBandwidth = Number(connection?.downlink || 0) * 700_000;
+  const effectiveType = String(connection?.effectiveType || '').toLowerCase();
+  if (effectiveType === 'slow-2g') estimatedBandwidth = Math.min(estimatedBandwidth || 350_000, 350_000);
+  else if (effectiveType === '2g') estimatedBandwidth = Math.min(estimatedBandwidth || 700_000, 700_000);
+  else if (effectiveType === '3g') estimatedBandwidth = Math.min(estimatedBandwidth || 1_800_000, 1_800_000);
+  else if (!estimatedBandwidth) estimatedBandwidth = mobile ? 2_500_000 : 5_000_000;
+  if (connection?.saveData) estimatedBandwidth = Math.min(estimatedBandwidth, 1_500_000);
   player.configure({
-    abr: { enabled: true },
+    abr: {
+      enabled: true,
+      defaultBandwidthEstimate: Math.max(300_000, estimatedBandwidth),
+      bandwidthDowngradeTarget: 0.85,
+      bandwidthUpgradeTarget: 0.95,
+      switchInterval: 8,
+    },
     streaming: {
-      bufferingGoal: 12,
-      rebufferingGoal: 1,
-      bufferBehind: 10,
+      // A little more buffer on mobile absorbs short cellular throughput dips.
+      bufferingGoal: mobile ? 20 : 12,
+      rebufferingGoal: mobile ? 2.5 : 1.5,
+      bufferBehind: mobile ? 15 : 10,
     },
   });
   applyRequestHeaders(player, source.headers);

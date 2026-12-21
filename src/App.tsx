@@ -65,6 +65,36 @@ function hasHeadersThatNeedProxy(source: StreamSource) {
     ((!isHls(source) && !isDash(source)) || requiresProxyForHeaders(source));
 }
 
+function isMobilePlayback() {
+  const ua = navigator.userAgent || '';
+  const touchMac = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || touchMac;
+}
+
+function estimatedNetworkQualityCap(): number {
+  const connection = (navigator as Navigator & {
+    connection?: { downlink?: number; effectiveType?: string; saveData?: boolean };
+  }).connection;
+  if (!connection) return 0;
+  let mbps = Number(connection.downlink || 0);
+  const type = String(connection.effectiveType || '').toLowerCase();
+  if (type === 'slow-2g') mbps = Math.min(mbps || 0.35, 0.35);
+  else if (type === '2g') mbps = Math.min(mbps || 0.7, 0.7);
+  else if (type === '3g') mbps = Math.min(mbps || 2, 2);
+  else if (!mbps && type === '4g') mbps = 5;
+  if (connection.saveData) mbps = Math.min(mbps || 1.5, 1.5);
+  if (!mbps) return 0;
+  // Reserve bandwidth for audio, protocol overhead and normal network variation.
+  if (mbps >= 24) return 2160;
+  if (mbps >= 14) return 1440;
+  if (mbps >= 8) return 1080;
+  if (mbps >= 4.5) return 720;
+  if (mbps >= 2.8) return 576;
+  if (mbps >= 1.8) return 480;
+  if (mbps >= 1.1) return 380;
+  return 360;
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const shakaRef = useRef<Awaited<ReturnType<typeof loadWithShaka>> | null>(null);
@@ -213,6 +243,13 @@ export default function App() {
   const ensureDspEngaged = (profile: AudioProfileId) => {
     const video = videoRef.current;
     if (!video) return;
+    // Mobile browsers can suspend Web Audio during autoplay, calls and
+    // background transitions. Keep the media element's native audio route
+    // on mobile so the user never loses sound when an AudioContext is paused.
+    if (isMobilePlayback()) {
+      setDspStatus('native-fallback');
+      return;
+    }
     if (profile === 'studio') {
       if (dspRef.current?.isAttachedTo(video)) {
         dspRef.current.setProfile('studio');
@@ -314,7 +351,7 @@ export default function App() {
       });
     };
 
-    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void) => {
+    const loadCandidate = async (candidate: StreamSource, position: number, onFatal?: (reason: string) => void): Promise<boolean> => {
       const playbackSource = candidate.proxyUrl && requiresProxyForHeaders(candidate)
         ? { ...candidate, url: candidate.proxyUrl } : candidate;
       video.preload = 'auto';
@@ -330,13 +367,16 @@ export default function App() {
       }
       await waitForReady();
       await seekTo(position);
-      try { await video.play(); }
-      catch (reason) {
+      try {
+        await video.play();
+        setAutoplayBlocked(false);
+      } catch (reason) {
         if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
-          video.muted = true;
-          await video.play();
-          setAutoplayBlocked(false);
-        } else throw reason;
+          // Do not silently continue muted. Wait for an explicit Play gesture.
+          setAutoplayBlocked(true);
+          return false;
+        }
+        throw reason;
       }
       if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
       if ('requestVideoFrameCallback' in video) {
@@ -346,6 +386,7 @@ export default function App() {
             .requestVideoFrameCallback(() => { window.clearTimeout(timer); resolve(); });
         });
       }
+      return true;
     };
 
     let restoring = false;
@@ -355,13 +396,13 @@ export default function App() {
       manualSwitchRef.current = true;
       try {
         await destroyCurrent();
-        await loadCandidate(previous, position);
+        const restoredWithGesture = await loadCandidate(previous, position);
         activeSourceRef.current = previous;
         setSelected(previous);
         setQuality(previous.quality || 'Unknown');
         setBusy(false);
         setError('');
-        setAutoplayBlocked(false);
+        setAutoplayBlocked(!restoredWithGesture);
         showSourceNotice('That source could not be played. Continuing with your previous source.');
       } catch {
         setBusy(false);
@@ -375,7 +416,7 @@ export default function App() {
     try {
       await destroyCurrent();
       let fatalDuringLoad = '';
-      await loadCandidate(source, resumeAt, reason => {
+      const startedWithGesture = await loadCandidate(source, resumeAt, reason => {
         if (manualSwitchRef.current) fatalDuringLoad = reason;
         else void restorePrevious(reason);
       });
@@ -385,7 +426,7 @@ export default function App() {
       setQuality(source.quality || 'Unknown');
       setBusy(false);
       setError('');
-      setAutoplayBlocked(false);
+      setAutoplayBlocked(!startedWithGesture);
       const onSelectedSourceFailure = () => {
         if (manualSwitchRef.current) return;
         void restorePrevious('Selected source failed during playback', video.currentTime || resumeAt);
@@ -416,6 +457,8 @@ export default function App() {
     let activeCandidateIndex = -1;
     let attemptId = 0;
     let activeVideoErrorHandler: (() => void) | null = null;
+    let adaptiveWaitTimer: number | null = null;
+    let lastAdaptiveSwitchAt = 0;
 
     const clearActivePlayback = async () => {
       if (activeVideoErrorHandler) {
@@ -459,7 +502,8 @@ export default function App() {
       if (closed || selectedOnce) return;
       const candidates = [...new Map(sourceList
         .filter(isSupportedTestFormat)
-        .sort((a, b) => qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality) || Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)))
+        .sort((a, b) => Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)) ||
+          qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality))
         .map(source => [`${source.url}| ${source.proxyUrl || ''}`, source])).values()];
       candidateQueue = candidates;
       setSources(candidates);
@@ -471,7 +515,18 @@ export default function App() {
       }
       selectedOnce = true;
       activeCandidateIndex = 0;
-      const best = candidates[0];
+      const networkCap = estimatedNetworkQualityCap();
+      const englishCandidates = candidates.filter(source => isEnglishCode(source.languageCode || source.language));
+      const preferredPool = englishCandidates.length ? englishCandidates : candidates;
+      const best = networkCap
+        ? preferredPool.find(source => {
+            const rank = qualityRank(source.quality || source.advertisedQuality);
+            return rank > 0 && rank <= networkCap;
+          }) || [...preferredPool].sort((a, b) =>
+            qualityRank(a.quality || a.advertisedQuality) - qualityRank(b.quality || b.advertisedQuality)
+          )[0]
+        : candidates[0];
+      activeCandidateIndex = Math.max(0, candidates.findIndex(source => source.id === best.id));
       activeSourceRef.current = best;
       setSelected(best);
       setQuality(best.quality || 'Unknown');
@@ -540,18 +595,10 @@ export default function App() {
               setBusy(false);
               const name = reason instanceof DOMException ? reason.name : '';
               if (name === 'NotAllowedError') {
-                video.muted = true;
-                try {
-                  await video.play();
-                  if (!closed) {
-                    if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
-                    setAutoplayBlocked(false);
-                    setBusy(false);
-                    setError('');
-                  }
-                } catch {
-                  if (!closed) { setAutoplayBlocked(true); setBusy(false); setError(''); }
-                }
+                // Autoplaying muted video looks like successful playback but
+                // is silent. Ask for a real user gesture instead.
+                setAutoplayBlocked(true);
+                setError('');
               } else {
                 const headerHint = hasHeadersThatNeedProxy(source) && !source.proxyUrl
                   ? ' The source declares request headers, but no proxy URL was supplied; this browser may be unable to send those headers.'
@@ -574,6 +621,52 @@ export default function App() {
         handleFailure('The selected source could not be loaded: ' + (reason instanceof Error ? reason.message : String(reason)) + headerHint);
       }
     };
+
+    const scheduleAdaptiveDownshift = () => {
+      if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
+      adaptiveWaitTimer = window.setTimeout(() => {
+        adaptiveWaitTimer = null;
+        if (closed || manualSwitchRef.current || !video || video.paused) return;
+        if (Date.now() - lastAdaptiveSwitchAt < 18000) return;
+        const current = activeSourceRef.current || selected;
+        const currentRank = qualityRank(current?.quality || current?.advertisedQuality);
+        if (!current || !currentRank) return;
+        // Rebuffering always permits a one-tier step down. A network estimate
+        // can trigger the same behavior when the active source exceeds capacity.
+        const lower = sourceList.filter(source => isSupportedTestFormat(source) &&
+          qualityRank(source.quality || source.advertisedQuality) > 0 &&
+          qualityRank(source.quality || source.advertisedQuality) < currentRank);
+        if (!lower.length) return;
+        lower.sort((a, b) =>
+          Number(isEnglishCode(b.languageCode || b.language)) - Number(isEnglishCode(a.languageCode || a.language)) ||
+          qualityRank(b.quality || b.advertisedQuality) - qualityRank(a.quality || a.advertisedQuality));
+        const next = lower[0];
+        lastAdaptiveSwitchAt = Date.now();
+        activeCandidateIndex = Math.max(0, candidateQueue.findIndex(source => source.id === next.id));
+        showSourceNotice(`Network is struggling. Switching from ${current.quality || 'current quality'} to ${next.quality || 'a lower quality'} to keep playback smooth.`);
+        void selectSource(next);
+      }, 4200);
+    };
+
+    const onWaiting = () => scheduleAdaptiveDownshift();
+    const onPlayingStable = () => {
+      if (adaptiveWaitTimer !== null) {
+        window.clearTimeout(adaptiveWaitTimer);
+        adaptiveWaitTimer = null;
+      }
+    };
+    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
+    const onConnectionChange = () => {
+      const cap = estimatedNetworkQualityCap();
+      const current = activeSourceRef.current || selected;
+      if (cap && current && qualityRank(current.quality || current.advertisedQuality) > cap) {
+        scheduleAdaptiveDownshift();
+      }
+    };
+    video.addEventListener('waiting', onWaiting);
+    video.addEventListener('stalled', onWaiting);
+    video.addEventListener('playing', onPlayingStable);
+    connection?.addEventListener('change', onConnectionChange);
 
     try {
       socket = openMediaSourceStream(api, {
@@ -622,6 +715,11 @@ export default function App() {
     return () => {
       closed = true;
       window.clearTimeout(collectionTimer);
+      if (adaptiveWaitTimer !== null) window.clearTimeout(adaptiveWaitTimer);
+      video.removeEventListener('waiting', onWaiting);
+      video.removeEventListener('stalled', onWaiting);
+      video.removeEventListener('playing', onPlayingStable);
+      connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
       const player = shakaRef.current;
@@ -731,8 +829,10 @@ export default function App() {
   const toggle = () => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused) void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
-    else video.pause();
+    if (video.paused) {
+      video.muted = false;
+      void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
+    } else video.pause();
   };
   const fmt = (value: number) => Number.isFinite(value)
     ? Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0')
@@ -788,6 +888,7 @@ export default function App() {
     if (!video) return;
     if (video.paused) {
       setOverlayMounted(false);
+      video.muted = false;
       void video.play().then(() => { setAutoplayBlocked(false); setError(''); }).catch(reason => setError('Playback could not be started: ' + (reason instanceof Error ? reason.message : String(reason))));
     } else { video.pause(); setOverlayMounted(true); }
   };
@@ -805,6 +906,9 @@ export default function App() {
       <video ref={videoRef} className="video video-active" playsInline autoPlay preload="auto"
         onPlaying={event => {
           setPlaying(true); setError(''); setAutoplayBlocked(false); setOverlayMounted(false);
+          // Resume a previously suspended audio context whenever playback
+          // returns to the foreground; native mobile playback remains intact.
+          void dspRef.current?.resume();
           const currentVideo = event.currentTarget;
           if ('requestVideoFrameCallback' in currentVideo) {
             let settled = false;
@@ -881,7 +985,7 @@ export default function App() {
               </button>;
             })}
           </div>
-          {dspStatus === 'native-fallback' && <p className="dock-menu-note">Native browser audio is active. Audio enhancement effects may be unavailable for this source or device.</p>}
+          {dspStatus === 'native-fallback' && <p className="dock-menu-note">{isMobilePlayback() ? 'Native mobile audio is active for reliability. Mobile browsers can suspend enhanced audio processing, so Lumina keeps the original audio route to prevent silence.' : 'Native browser audio is active. Audio enhancement effects may be unavailable for this source or device.'}</p>}
           <p className="dock-menu-note">Enhancement modes process decoded audio. Studio Pass-Through adds no EQ or effects, but bit-perfect encoded bitstream passthrough cannot be guaranteed in browser playback.</p>
         </div>
       )}
