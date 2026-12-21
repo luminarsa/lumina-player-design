@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
+import dashjs from 'dashjs';
 import type { CSSProperties } from 'react';
 import { Check, LoaderCircle, LogOut, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { AUDIO_PROFILES, AdaptiveAudioDsp, loadSavedAudioProfile, saveAudioProfile, type AudioProfileId } from './lib/audioDsp';
@@ -7,7 +8,7 @@ import { openMediaSourceStream } from './lib/api';
 import { normalizeResolverResult } from './lib/normalize';
 import { qualityRank, formatQualityLabel } from './lib/quality';
 import { isEnglishCode } from './lib/language';
-import { attachMp4Playback } from './lib/mp4Playback';
+import { attachDashPlayback } from './lib/dashPlayback';
 import type { StreamSource, SubtitleTrack } from './types';
 import PausedExperience from './PausedExperience';
 
@@ -45,25 +46,21 @@ function isDash(source: StreamSource) {
   return /dash|application\/dash\+xml|\.mpd(?:[?#]|$)/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
 function isSupportedTestFormat(source: StreamSource) {
-  if (isMkv(source)) return false;
-  const nativeDash = isDash(source) && Boolean(document.createElement('video').canPlayType('application/dash+xml'));
-  const nativeProgressive = source.sourceType === 'native' ||
-    (!isHls(source) && !isDash(source) && !isMp4(source) && !isWebm(source));
-  return isHls(source) || nativeDash || isMp4(source) || isWebm(source) || nativeProgressive;
+  // Temporary allow-list: only segmented HLS and DASH sources are eligible.
+  return isHls(source) || isDash(source);
 }
 function formatName(source: StreamSource) {
   if (isHls(source)) return 'HLS';
   if (isDash(source)) return 'DASH';
-  if (isWebm(source)) return 'WebM';
-  if (isMp4(source)) return /\.m4v(?:[?#]|$)/i.test(source.directUrl || source.url) ? 'M4V' : 'MP4';
-  return source.sourceType === 'native' ? 'Native' : 'Unsupported';
+  return 'Unsupported';
 }
 function requiresProxyForHeaders(source: StreamSource) {
   const names = Object.keys(source.headers || {}).map(name => name.toLowerCase());
   if (!names.length) return false;
   // HLS.js can attach ordinary headers to manifest/segment requests. Native
   // media playback (including progressive files and native HLS) cannot.
-  if (!isHls(source) || !Hls.isSupported()) return true;
+  if (!isHls(source) && !isDash(source)) return true;
+  if (isHls(source) && !Hls.isSupported()) return true;
   return names.some(name =>
     ['accept-encoding', 'access-control-request-headers', 'access-control-request-method',
       'connection', 'content-length', 'cookie', 'cookie2', 'host', 'origin', 'referer',
@@ -204,7 +201,7 @@ function enableNativeAudioTrack(video: HTMLVideoElement): void {
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const mp4CleanupRef = useRef<(() => void) | null>(null);
+  const dashRef = useRef<any>(null);
   const [busy, setBusy] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
@@ -415,8 +412,9 @@ export default function App() {
         video.removeEventListener('error', manualFailureHandlerRef.current);
         manualFailureHandlerRef.current = null;
       }
-      mp4CleanupRef.current?.();
-      mp4CleanupRef.current = null;
+      const dash = dashRef.current;
+      dashRef.current = null;
+      if (dash) { try { dash.reset(); } catch { /* continue cleanup */ } }
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) { try { hls.destroy(); } catch { /* continue cleanup */ } }
@@ -476,13 +474,10 @@ export default function App() {
       video.muted = false;
       if (isHls(candidate)) {
         hlsRef.current = attachHlsPlayback(video, playbackSource, message => onFatal?.('Stream playback error: ' + message));
-      } else if (isMp4(candidate)) {
-        mp4CleanupRef.current = attachMp4Playback(video, playbackSource, playbackSource.url, message => onFatal?.(message));
-      } else if (isDash(candidate) && !video.canPlayType('application/dash+xml')) {
-        throw new Error('DASH is not supported by this browser without a DASH playback engine');
+      } else if (isDash(candidate)) {
+        dashRef.current = attachDashPlayback(video, playbackSource, message => onFatal?.(message));
       } else {
-        video.src = playbackSource.url;
-        video.load();
+        throw new Error('Only HLS and DASH sources are enabled on Lumina right now.');
       }
       await waitForReady();
       enableNativeAudioTrack(video);
@@ -577,8 +572,9 @@ export default function App() {
         video.removeEventListener('error', activeVideoErrorHandler);
         activeVideoErrorHandler = null;
       }
-      mp4CleanupRef.current?.();
-      mp4CleanupRef.current = null;
+      const dash = dashRef.current;
+      dashRef.current = null;
+      if (dash) { try { dash.reset(); } catch { /* continue to next source */ } }
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) {
@@ -695,14 +691,10 @@ export default function App() {
               : '';
             handleFailure('Stream playback error: ' + message + headerHint);
           });
-        } else if (isDash(source) && !video.canPlayType('application/dash+xml')) {
-          throw new Error('DASH is not supported by this browser without a DASH playback engine');
-        } else if (isMp4(source)) {
-          mp4CleanupRef.current = attachMp4Playback(video, playbackSource, playbackSource.url, handleFailure);
+        } else if (isDash(source)) {
+          dashRef.current = attachDashPlayback(video, playbackSource, handleFailure);
         } else {
-          // WebM and other browser-supported progressive formats retain native playback.
-          video.src = playbackSource.url;
-          video.load();
+          throw new Error('Only HLS and DASH sources are enabled on Lumina right now.');
         }
 
         const playWhenReady = async () => {
@@ -863,8 +855,9 @@ export default function App() {
       connection?.removeEventListener('change', onConnectionChange);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
       if (activeVideoErrorHandler) video.removeEventListener('error', activeVideoErrorHandler);
-      mp4CleanupRef.current?.();
-      mp4CleanupRef.current = null;
+      const dash = dashRef.current;
+      dashRef.current = null;
+      if (dash) { try { dash.reset(); } catch { /* continue cleanup */ } }
       const hls = hlsRef.current;
       hlsRef.current = null;
       if (hls) hls.destroy();
