@@ -148,8 +148,11 @@ function findBestSubtitleIndex(subtitles: SubtitleTrack[], languageCode: string)
 function sourceMatchesLanguage(source: StreamSource, languageCode: string): boolean {
   const target = normalizeLanguageCode(languageCode);
   if (target === 'und') return false;
-  if (normalizeLanguageCode(source.languageCode || source.language) === target) return true;
-  return (source.availableLanguages || []).some(l => normalizeLanguageCode(l) === target);
+  const primaryLanguage = normalizeLanguageCode(source.languageCode || source.language);
+  if (primaryLanguage === target) return true;
+  // Only HLS sources can safely select an alternate declared audio track.
+  return isHlsUrl(source.url, source.mimeType, source.sourceType) &&
+    (source.availableLanguages || []).some(l => normalizeLanguageCode(l) === target);
 }
 
 export default function App() {
@@ -572,7 +575,6 @@ export default function App() {
     let accumulatedSubtitles: SubtitleTrack[] = [];
     let subtitleSelectionInitialized = false;
     let startupSelectionLocked = false;
-    let startupSelectedSourceId: string | null = null;
     let startupSelectionTimer: number | null = null;
     let startupFallbackTimer: number | null = null;
 
@@ -601,7 +603,6 @@ export default function App() {
       }
 
       accumulatedSources = [...ordered, ...accumulatedSources.filter(item => !sourceMatchesLanguage(item, 'en'))];
-      startupSelectedSourceId = ordered[0].id;
       activeLanguageRef.current = 'en';
       setSources(ordered);
       setActive(0);
@@ -752,7 +753,7 @@ export default function App() {
         if (!hasEnglishSource()) void loadHttpFallback();
       };
       socket.onclose = () => {
-        if (!streamFinished && !accumulatedSources.length) void loadHttpFallback();
+        if (!streamFinished && !hasEnglishSource()) void loadHttpFallback();
       };
     } catch {
       void loadHttpFallback();
@@ -1089,7 +1090,7 @@ export default function App() {
       // Start as soon as the browser has decoded video and has future data.
       // Do not wait for a multi-second buffer target before beginning playback.
       hasStarted = true;
-      if (hls.current) hls.current.autoLevelCapping = -1;
+      if (hls.current) hls.current.autoLevelCapping = highestHlsLevel.current;
       clearStartupWatchdog();
       setDuration(v.duration || 0);
       updateResolution();
@@ -1210,7 +1211,7 @@ export default function App() {
         h.currentLevel = -1;
         h.nextLevel = -1;
         h.loadLevel = -1;
-        h.autoLevelCapping = -1;
+        h.autoLevelCapping = highestHlsLevel.current;
         syncHlsAudioTracks(h, true);
       });
 
