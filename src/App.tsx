@@ -30,7 +30,7 @@ import {
 } from './lib/audioDsp';
 import { isEnglishCode, languageDisplayName, normalizeLanguageCode } from './lib/language';
 import { DualDeckPlaybackEngine } from './lib/dualDeckPlayback';
-import { isHlsUrl, isMp4Url, normalizePayload, normalizeResolverResult } from './lib/normalize';
+import { isHlsUrl, isMp4Url, isMkvUrl, normalizePayload, normalizeResolverResult } from './lib/normalize';
 import { formatQualityLabel, qualityRank, resolutionRankFromDimensions } from './lib/quality';
 import type { StreamSource, SubtitleTrack } from './types';
 import { LuminaTelemetry } from './lib/telemetry';
@@ -1236,6 +1236,22 @@ export default function App() {
 
     const useHls = isHlsUrl(source.url, source.mimeType, source.sourceType);
     const useMp4 = isMp4Url(source.url, source.mimeType, source.sourceType);
+    const useMkv = isMkvUrl(source.url, source.mimeType, source.sourceType);
+    if (useMkv && !v.canPlayType(source.mimeType || 'video/x-matroska')) {
+      // MKV is not a reliably browser-playable container. A proxy can supply
+      // headers and CORS, but it cannot transcode an unsupported container.
+      // Skip every URL for this same MKV candidate and move to another resolver.
+      [source.url, source.directUrl || '', source.proxyUrl || '', ...(source.candidateUrls || [])]
+        .filter(Boolean)
+        .forEach(candidate => failedUrls.current.add(candidate));
+      transitionSourceRef.current(source.id, 'error');
+      return () => {
+        disposed = true;
+        clearNoVideoTimer();
+        clearStartupWatchdog();
+        v.onerror = null;
+      };
+    }
     if (useHls && Hls.isSupported()) {
       // MSE blob URLs are same-origin; clear crossOrigin so Safari/MSE never blocks attach
       v.removeAttribute('crossorigin');
