@@ -324,7 +324,6 @@ export default function App() {
         shakaRef.current = await loadWithShaka(video, playbackSource, (message, fatal = true) => {
           if (fatal) onFatal?.('Stream playback error: ' + message);
         });
-        const shakaPlayer = shakaRef.current as any;
       } else {
         video.src = playbackSource.url;
         video.load();
@@ -532,7 +531,10 @@ export default function App() {
           if (closed) return;
           try {
             await video.play();
-            if (!closed) setAutoplayBlocked(false);
+            if (!closed) {
+              setAutoplayBlocked(false);
+              if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+            }
           } catch (reason) {
             if (!closed) {
               setBusy(false);
@@ -541,7 +543,12 @@ export default function App() {
                 video.muted = true;
                 try {
                   await video.play();
-                  if (!closed) { setAutoplayBlocked(false); setBusy(false); setError(''); }
+                  if (!closed) {
+                    if (audioProfile !== 'studio') ensureDspEngaged(audioProfile);
+                    setAutoplayBlocked(false);
+                    setBusy(false);
+                    setError('');
+                  }
                 } catch {
                   if (!closed) { setAutoplayBlocked(true); setBusy(false); setError(''); }
                 }
