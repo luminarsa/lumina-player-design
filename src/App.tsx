@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, VideoHTMLAttributes } from 'react';
 import Hls from 'hls.js';
+import { isDashSource, loadWithShaka, type ShakaPlayerInstance } from './lib/shakaPlayback';
 import {
   Play,
   Pause,
@@ -170,6 +171,7 @@ export default function App() {
   const handoffSourceUrlRef = useRef<string | null>(null);
   const [activeDeckId, setActiveDeckId] = useState<0 | 1>(0);
   const hls = useRef<Hls | null>(null);
+  const shakaPlayerRef = useRef<ShakaPlayerInstance | null>(null);
   const dspRef = useRef<AdaptiveAudioDsp | null>(null);
   // A MediaElementAudioSourceNode is permanently associated with its video
   // element. Keep one DSP graph per deck and never destroy/recreate it during
@@ -464,6 +466,9 @@ export default function App() {
         video.current = promotedVideo;
         dspRef.current = dspByVideoRef.current.get(promotedVideo) || null;
         if (dspRef.current) void dspRef.current.resume();
+        const previousShaka = shakaPlayerRef.current;
+        shakaPlayerRef.current = null;
+        if (previousShaka) void previousShaka.destroy();
         hls.current = engine.activeHls;
         liveVideo.onerror = null;
         liveVideo.pause();
@@ -1064,6 +1069,9 @@ export default function App() {
 
     hls.current?.destroy();
     hls.current = null;
+    const previousShaka = shakaPlayerRef.current;
+    shakaPlayerRef.current = null;
+    if (previousShaka) void previousShaka.destroy();
     dualDeckRef.current?.setActiveHls(null, source);
     let effectHls: Hls | null = null;
     manualHlsAudioTrack.current = null;
@@ -1283,8 +1291,30 @@ export default function App() {
     };
 
     const useHls = isHlsUrl(source.url, source.mimeType, source.sourceType);
+    const useDash = isDashSource(source.url, source.mimeType, source.sourceType);
     const useMp4 = isMp4Url(source.url, source.mimeType, source.sourceType);
-    if (useHls && Hls.isSupported()) {
+    const shakaMode = import.meta.env.VITE_PLAYBACK_ENGINE !== 'hls';
+    if (shakaMode && (useHls || useDash)) {
+      // Experimental branch: Shaka owns HLS/DASH parsing and ABR while Lumina
+      // retains its existing video element, controls, overlays and source flow.
+      v.removeAttribute('crossorigin');
+      v.removeAttribute('src');
+      v.replaceChildren();
+      v.preload = 'auto';
+      setDspStatus('native-fallback');
+      void loadWithShaka(v, source, () => {
+        if (!disposed) tryFallbackOrFailover();
+      }).then(player => {
+        if (disposed || video.current !== v) {
+          void player.destroy();
+          return;
+        }
+        shakaPlayerRef.current = player;
+        ready();
+      }).catch(() => {
+        if (!disposed) tryFallbackOrFailover();
+      });
+    } else if (useHls && Hls.isSupported()) {
       // MSE blob URLs are same-origin; clear crossOrigin so Safari/MSE never blocks attach
       v.removeAttribute('crossorigin');
 
@@ -1431,6 +1461,11 @@ export default function App() {
       if (effectHls && hls.current === effectHls) {
         effectHls.destroy();
         hls.current = null;
+      }
+      const activeShaka = shakaPlayerRef.current;
+      if (activeShaka) {
+        shakaPlayerRef.current = null;
+        void activeShaka.destroy();
       }
       v.removeEventListener('playing', confirmStarted);
       v.removeEventListener('seeked', ready);
