@@ -30,10 +30,21 @@ function isMp4(source: StreamSource) {
 function isWebm(source: StreamSource) {
   return /webm/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
+function isMkv(source: StreamSource) {
+  const values = [
+    source.sourceType, source.mimeType, source.url, source.directUrl,
+    source.fallbackUrl, source.proxyUrl, ...(source.candidateUrls || [])
+  ].filter(Boolean).join(' ');
+  let decoded = values;
+  try { decoded = decodeURIComponent(values); } catch { /* inspect the original URLs */ }
+  return /matroska|x-matroska|\.mkv(?:[?#&\s]|$)/i.test(values) ||
+    /matroska|x-matroska|\.mkv(?:[?#&\s]|$)/i.test(decoded);
+}
 function isDash(source: StreamSource) {
   return /dash|application\/dash\+xml|\.mpd(?:[?#]|$)/i.test([source.sourceType, source.mimeType, source.url].join(' '));
 }
 function isSupportedTestFormat(source: StreamSource) {
+  if (isMkv(source)) return false;
   const nativeDash = isDash(source) && Boolean(document.createElement('video').canPlayType('application/dash+xml'));
   const nativeProgressive = source.sourceType === 'native' ||
     (!isHls(source) && !isDash(source) && !isMp4(source) && !isWebm(source));
@@ -802,7 +813,10 @@ export default function App() {
             Number(message.sequence || sourceList.length + 1),
             api
           );
-          sourceList = [...sourceList, ...normalized.streams];
+          // Temporarily exclude Matroska sources entirely. They are currently
+          // reaching playback without audio; keep them out of initial selection
+          // and every later adaptive-quality fallback until MKV support is fixed.
+          sourceList = [...sourceList, ...normalized.streams.filter(source => !isMkv(source))];
           setSources(sourceList);
           const supported = sourceList.filter(isSupportedTestFormat);
           setReturnedSourceCount(sourceList.length);
