@@ -29,6 +29,7 @@ interface DeckState {
   generation: number;
   prepared: boolean;
   probe: DeckProbeResult | null;
+  languageError: string | null;
 }
 
 /**
@@ -102,7 +103,7 @@ export class DualDeckPlaybackEngine {
   private makeDeck(video: HTMLVideoElement, id: PlaybackDeckId): DeckState {
     video.playsInline = true;
     video.preload = 'auto';
-    return { video, hls: null, source: null, generation: 0, prepared: false, probe: null };
+    return { video, hls: null, source: null, generation: 0, prepared: false, probe: null, languageError: null };
   }
 
   private formatOf(source: StreamSource): DeckFormat {
@@ -124,6 +125,7 @@ export class DualDeckPlaybackEngine {
     deck.source = null;
     deck.prepared = false;
     deck.probe = null;
+    deck.languageError = null;
   }
 
   private attachSource(deck: DeckState, source: StreamSource, standby = true, preferredAudioLanguage = 'en'): void {
@@ -131,6 +133,7 @@ export class DualDeckPlaybackEngine {
     deck.source = source;
     deck.prepared = false;
     deck.probe = null;
+    deck.languageError = null;
     if (standby) {
       video.muted = true;
       video.volume = 0;
@@ -195,7 +198,12 @@ export class DualDeckPlaybackEngine {
           const language = String(track.lang || '').toLowerCase().split('-')[0];
           return language === target || (target === 'en' && language.startsWith('en'));
         });
-        if (match >= 0) hls.audioTrack = match;
+        if (match >= 0) {
+          deck.languageError = null;
+          hls.audioTrack = match;
+        } else if (target === 'en') {
+          deck.languageError = 'This source does not expose an English audio track';
+        }
       };
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, chooseAudioTrack);
       hls.on(Hls.Events.MANIFEST_PARSED, chooseAudioTrack);
@@ -312,7 +320,12 @@ export class DualDeckPlaybackEngine {
       };
 
       const seekAndPlay = () => {
-        if (settled || generation !== deck.generation || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
+        if (settled || generation !== deck.generation) return;
+        if (deck.languageError) {
+          finish(false, deck.languageError);
+          return;
+        }
+        if (video.readyState < HTMLMediaElement.HAVE_METADATA) return;
         if (Number.isFinite(video.duration) && video.duration > 0) {
           const target = Math.min(Math.max(0, position), Math.max(0, video.duration - 0.25));
           if (Math.abs(video.currentTime - target) > 0.75 && !video.seeking) {
@@ -340,7 +353,8 @@ export class DualDeckPlaybackEngine {
           if (settled) return;
           const enoughBuffer = bufferAhead() >= this.minimumBuffer;
           const hasVideo = video.videoWidth > 0 && video.videoHeight > 0;
-          if (!video.paused && !video.seeking && hasVideo && enoughBuffer) finish(true);
+          if (deck.languageError) finish(false, deck.languageError);
+          else if (!video.paused && !video.seeking && hasVideo && enoughBuffer) finish(true);
           else if (!video.paused && hasVideo) verifyStable();
         }, this.stableMs);
       };
