@@ -10,7 +10,7 @@ export interface AudioProfileDefinition {
 export const AUDIO_PROFILES: AudioProfileDefinition[] = [
   {
     id: 'spatial20',
-    label: '2.0 Spatial (Default)',
+    label: '2.0 Spatial',
     shortLabel: '2.0 Spatial',
     description: 'Wider stereo soundstage with centered dialogue.',
   },
