@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import type { StreamSource } from '../types';
+import { normalizeLanguageCode } from './language';
 
 export type PlaybackDeckId = 0 | 1;
 export type DeckFormat = 'hls' | 'mp4' | 'other';
@@ -194,10 +195,9 @@ export class DualDeckPlaybackEngine {
       const chooseAudioTrack = () => {
         if (deck.hls !== hls || !hls.audioTracks?.length) return;
         const target = preferredAudioLanguage.toLowerCase().split('-')[0];
-        const match = hls.audioTracks.findIndex(track => {
-          const language = String(track.lang || '').toLowerCase().split('-')[0];
-          return language === target || (target === 'en' && language.startsWith('en'));
-        });
+        const match = hls.audioTracks.findIndex(track =>
+          normalizeLanguageCode(track.lang) === target
+        );
         if (match >= 0) {
           deck.languageError = null;
           hls.audioTrack = match;
